@@ -306,7 +306,7 @@ for (let l = 1; l <= 2; l += 1) {
             type    : smd.Token.Paragraph,
             children: [{
                 type    : smd.Token.Code_Inline,
-                children: ["a", BR, "b"]
+                children: ["a b"]
             }],
         }]
     )
@@ -1220,7 +1220,7 @@ test_single_write("Blockquote with code and line break",
                 type    : smd.Token.Paragraph,
                 children: [{
                     type    : smd.Token.Code_Inline,
-                    children: ["a", BR, "b"],
+                    children: ["a b"],
                 }]
             }]
         }, {
@@ -3200,4 +3200,60 @@ test_default_renderer("Unclosed bracket around bold", "[a **b** c", "<p>[a <stro
 
 for (const mark of ["*", "_", "~", "*a ", "**a ", "_a ", "~~a ", "a*", "[", "[a", "[a]"]) {
     test_time("Unclosed: 20 000 characters of " + JSON.stringify(mark), mark.repeat(20_000 / mark.length), 100)
+}
+
+
+/*
+ Code spans, and the pipe that ends a table's cell whatever is open in it
+*/
+
+/** @param {...*} rows - arrays of cells, a cell being its children */
+const table = (...rows) => node(smd.Token.Table, ...rows.map(cells =>
+    node(smd.Token.Table_Row, ...cells.map((/** @type {*} */ children) => node(smd.Token.Table_Cell, ...children)))))
+/** @param {string} text */
+const code = (text) => node(Code_Inline, text)
+
+/** @type {[string, string, *[]][]} */
+const CODE_CASES = [
+    ["a newline is a space", "`a\nb` c", [node(Paragraph, code("a b"), " c")]],
+    ["an indented line after a newline", "`a\n   b`", [node(Paragraph, code("a b"))]],
+    ["a newline before the closer, and a space after the opener", "x ` a\n` y", [node(Paragraph, "x ", code("a"), " y")]],
+    ["a blank line ends it", "x `a\n\nb` c", [
+        node(Paragraph, "x ", unclosed(Code_Inline, "`", "a")),
+        node(Paragraph, "b", unclosed(Code_Inline, "` ", "c"))]],
+    ["a list ends it", "x `a\n- b", [
+        node(Paragraph, "x ", unclosed(Code_Inline, "`", "a")),
+        node(smd.Token.List_Unordered, node(smd.Token.List_Item, "b"))]],
+    ["three backticks inside one", "x `a```b` c", [node(Paragraph, "x ", code("a```b"), " c")]],
+    ["one backtick inside two", "x ``a`b`` c", [node(Paragraph, "x ", code("a`b"), " c")]],
+    ["two backticks after one", "x `a`` b", [node(Paragraph, "x ", unclosed(Code_Inline, "`", "a`` b"))]],
+    ["a backtick between spaces", "x `` `a` `` c", [node(Paragraph, "x ", code("`a`"), " c")]],
+    ["a space on one side is kept", "x `> ` c", [node(Paragraph, "x ", code("> "), " c")]],
+    ["a space on both sides is dropped", "x ` > ` c", [node(Paragraph, "x ", code(">"), " c")]],
+    ["only a space", "x ` ` c", [node(Paragraph, "x ", code(" "), " c")]],
+    ["a backslash is text", "x `a\\` c", [node(Paragraph, "x ", code("a\\"), " c")]],
+    ["an escaped pipe in a cell", "| `a\\|b` | c |", [table([[" ", code("a|b"), " "], [" c "]])]],
+    ["a backslash in a cell", "| `a\\b\\` | c |", [table([[" ", code("a\\b\\"), " "], [" c "]])]],
+    ["a pipe ends the cell", "| `a | b` |", [table([[" ", unclosed(Code_Inline, "`", "a ")], [" b", unclosed(Code_Inline, "` ")]])]],
+]
+
+for (const [title, md, expected] of CODE_CASES) {
+    test_single_write("Code span: " + title, md, expected)
+    test_chunked_write("Code span: " + title, md, expected)
+}
+
+/** @type {[string, string, *[]][]} */
+const CELL_CASES = [
+    ["a glob", "| *.tsx | demo |", [[" ", unclosed(Italic_Ast, "*", ".tsx ")], [" demo "]]],
+    ["bold and a bracket", "| **a [b | c |", [[" ", unclosed(Strong_Ast, "**", "a ", unclosed(Link, "[", "b "))], [" c "]]],
+    ["a link cut by it", "| [a](b | c |", [[" ", unclosed(Link, "[", "a](b ")], [" c "]]],
+    ["an escaped one is text", "| **a \\| b** | c |", [[" ", node(Strong_Ast, "a | b"), " "], [" c "]]],
+]
+for (const [title, md, cells] of CELL_CASES) {
+    test_single_write("A cell ends at its pipe: " + title, md, [table(cells)])
+    test_chunked_write("A cell ends at its pipe: " + title, md, [table(cells)])
+}
+
+for (const mark of ["`", "`a ", "` ", "``a` "]) {
+    test_time("Code span: 20 000 characters of " + JSON.stringify(mark), "a " + mark.repeat(20_000 / mark.length), 100)
 }

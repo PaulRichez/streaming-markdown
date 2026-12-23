@@ -1119,8 +1119,13 @@ export function parser_write(p, chunk) {
 
             let to_write = pending_with_char
 
+            /* In a code span a newline is a space, which may be the one before its closer */
+            if (p.token === LINE_BREAK && p.tokens[p.len] === CODE_INLINE) {
+                p.token = CODE_INLINE
+                to_write = ' ' + to_write
+            }
             /* Add a line break and continue in previous token */
-            if (p.token === LINE_BREAK) {
+            else if (p.token === LINE_BREAK) {
                 p.token = p.tokens[p.len]
                 p.renderer.add_token(p.renderer.data, LINE_BREAK)
                 p.renderer.end_token(p.renderer.data)
@@ -1349,38 +1354,60 @@ export function parser_write(p, chunk) {
             p.pending = char
             p.fence_end = 1
             continue
-        case CODE_INLINE:
-            switch (char) {
-            case '`':
-                if (pending_with_char.length ===
-                    p.fence_start + Number(p.pending[0] === ' ') // 0 or 1 for space
-                ) {
-                    add_text(p)
-                    end_token(p)
+        case CODE_INLINE: {
+            /*
+             `code` | ``a ` b``
+             pending: a space or a cell's backslash, which what follows may drop, then a run
+             of backticks, which closes the span when it is as long as the one that opened it
+            */
+            if ('`' === char) {
+                if ('\\' === p.pending) {
+                    p.text += p.pending
                     p.pending = ""
-                    p.fence_start = 0
-                } else {
-                    p.pending = pending_with_char
                 }
+                p.pending += char
                 continue
-            case '\n':
+            }
+            const space = ' ' === p.pending[0] ? 1 : 0
+            const ticks = p.code_open.trimEnd().length
+            const cell  = '|' === char || '\\' === char ? idx_of_token(p, TABLE_CELL, 1) : -1
+            if ('`' === p.pending[space] && p.pending.length === ticks + space) {
+                /* the space before the closer goes with the one after the opener, unless the
+                   span holds nothing else */
+                const dropped = p.code_open.length > ticks
+                if (dropped ? 0 === space && "" === text_end(p) : 1 === space) p.text += ' '
+                add_text(p)
+                end_token(p)
+                p.pending = ""
+                parser_write(p, char)
+                continue
+            }
+            if ('|' === char && -1 !== cell) {
+                /* | `a\|b` | — an escaped pipe is the code's, any other ends the cell */
+                if ('\\' === p.pending) {
+                    p.text += char
+                    p.pending = ""
+                    continue
+                }
                 p.text += p.pending
                 p.pending = ""
+                add_text(p)
+                end_tokens_to_len(p, cell)
+                parser_write(p, char)
+                continue
+            }
+            p.text += p.pending
+            p.pending = ""
+            if ('\n' === char) {
                 if (table_row_end(p)) continue
                 p.token = LINE_BREAK
                 p.blockquote_idx = 0
                 add_text(p)
-                continue
-            /* Trim space before ` */
-            case ' ':
-                p.text += p.pending
-                p.pending = char
-                continue
-            default:
-                p.text += pending_with_char
-                p.pending = ""
-                continue
             }
+            else if (' ' === char || -1 !== cell) p.pending = char
+            else p.text += char
+            continue
+        }
         /* Checkboxes */
         case MAYBE_TASK:
             switch (p.pending.length) {
@@ -1703,7 +1730,7 @@ export function parser_write(p, chunk) {
                     p.renderer.set_attr(p.renderer.data, type, url)
                     end_token(p)
                     p.pending = ""
-                } else if ('\n' === char) {
+                } else if ('\n' === char || '|' === char && -1 !== idx_of_token(p, TABLE_CELL, 1)) {
                     p.text += p.pending
                     p.pending = ""
                     add_text(p)
@@ -1887,6 +1914,15 @@ export function parser_write(p, chunk) {
             read_marks(p, char)
             parser_write(p, char)
             continue
+        /* | *.tsx | — a cell ends at its pipe, whatever is open in it */
+        case '|': {
+            const cell = idx_of_token(p, TABLE_CELL, 1)
+            if (-1 === cell || cell === p.len) break
+            add_text(p)
+            end_tokens_to_len(p, cell)
+            parser_write(p, char)
+            continue
+        }
         /* $eq$ | $$eq$$ — without maths, $ is text */
         case '$':
             if (p.math &&
