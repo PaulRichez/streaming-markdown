@@ -24,7 +24,11 @@
 > - an underscore inside a word is no longer emphasis: `snake_case_name`, `[read_me.md](url)`
 >   ([upstream PR #29](https://github.com/thetarnav/streaming-markdown/pull/29) reported it);
 > - maths follows Pandoc's rules: `$5 and $10` is text, `$$x$$` on one line is display maths, and a formula is
->   written only once its closer is confirmed.
+>   written only once its closer is confirmed;
+> - a mark, a bracket or a backtick that is never closed goes back to text: `2**31`, `items[0]`, `*.ts`, see
+>   [`Attr.Unclosed`](#attributes);
+> - a list item holds paragraphs, code, tables and quotes, an address ends where a reader sees it end, and a
+>   table's columns are aligned.
 >
 > It is maintained for [aparté](https://apartejs.dev)'s `@aparte/plugin-streaming-markdown`, and usable on its
 > own like the original. Issues about the fork go to
@@ -43,7 +47,7 @@ npm install @paulrichez/streaming-markdown
 *Or just copy [**`smd.js`**](https://github.com/PaulRichez/streaming-markdown/blob/main/smd.js) file to your project.*
 
 Or use the [CDN link](https://www.jsdelivr.com/package/npm/@paulrichez/streaming-markdown).\
-It's a minified *(3kB Gzip)* version of the package, with only the necessary functions exported.\
+It's a minified *(7kB Gzip)* version of the package, with only the necessary functions exported.\
 See the exports in [`smd_min_entry.js`](https://github.com/PaulRichez/streaming-markdown/blob/main/smd_min_entry.js).\
 The package uses ES module exports, so you need to use `type="module"` in your script tag.
 
@@ -120,7 +124,9 @@ it will immediately style the element accordingly.
 E.g. `` `print("hello wor `` should be rendered as `<code>print("hello wor</code>`
 
 While the text is streamed in, the user should be able to select the text that has already been streamed in and copy it.
-*(The parser is only adding new elements to the DOM, not modifying the existing ones.)*
+*(The parser only adds new elements to the DOM. One exception: when a block ends with a mark, a bracket or a
+backtick still open in it, that element is replaced by its opener and what it holds, so `2**31 ms` is text again.
+A selection in that block may be lost; anywhere else it stays.)*
 
 ### `end` function
 
@@ -153,7 +159,21 @@ smd.parser_end(parser)
 | `Lang`     | `Code_Fence`     | The language after the opening fence. |
 | `Checked`  | `Checkbox`       | `""`, when the box is checked. |
 | `Start`    | `List_Ordered`   | The first number, when it is not 1. |
-| `Unclosed` | `Equation_Block` | The opener, `"$$"` or `"\\["`. Called just before the block's `end_token` when it ended without its closer, at a blank line or a line that opens a block: it was not maths, and should be shown as text. The default renderer replaces the element with its opener (`[` for `\[`), a newline and its TeX. |
+| `Align`    | `Table`          | The alignment of its columns, `"left"`, `"center"`, `"right"` or nothing, with commas between: `"left,,right"`. Called once, after the first row, when the line of dashes aligns a column. The default renderer sets `align` on the cells. |
+| `Unclosed` | `Italic_*`, `Strong_*`, `Strike`, `Code_Inline`, `Link`, `Image`, `Equation_Block` | The opener, as it was written. See below. |
+
+**A custom renderer must handle `Unclosed`.** It is called just before the token's `end_token`, when what holds
+the token ended and its closer never came: the token was text. Put the opener and the token's children in its
+place, which is what the default renderer does:
+
+```js
+if (type === smd.Attr.Unclosed) element.replaceWith(value, ...element.childNodes)
+```
+
+The value is `*`, `_`, `**`, `__`, `~~`, `[`, `![`, or a code span's backticks and the space dropped after them. A
+`]` that no `(url)` follows is in the text of its `Link`. On an `Equation_Block`, `"$$"` or `"\\["`, the block ended
+at a blank line or at a line that opens a block: the default renderer writes the opener (`[` for `\[`), a newline
+and the TeX.
 
 ## Markdown features
 
@@ -165,12 +185,13 @@ smd.parser_end(parser)
 - [x] Headers
     - [ ] ~~Alternate syntax~~ *(not planned)*
 - [x] Code Block with indent
-- [x] Code Block with triple backticks
+- [x] Code Block with triple backticks, or `~~~`
     - [x] language attr
     - [x] with many backticks
 - [x] `` `inline code` `` with backticks
     - [x] with many backticks
     - [x] trim spaces ` code `
+    - [x] a newline is a space
 - [x] *italic* with single asterisks
 - [x] **Bold** with double asterisks
 - [x] _italic_ with underscores
@@ -180,24 +201,24 @@ smd.parser_end(parser)
     - [x] ***bold>em*bold**
     - [x] *em**em>bold***
     - [x] ***bold>em**em*
+    - [x] never closed: `2**31`, `*.ts`, `_name`
+    - [x] closed against punctuation: `**注意：**text`
 - [x] \* or \_ cannot be surrounded by spaces
 - [x] Strikethrough ~~example~~
 - [x] Escape characters (e.g. \* or \_ with \\\* or \\\_)
 - [x] \[Link\](url)
     - [x] `href` attr
-- [ ] Raw URLs
-    - [ ] http://example.com
-    - [ ] https://example.com
-    - [ ] www.example.com
-    - [ ] example@fake.com
-    - [ ] mailto:example@fake.com
-- [x] Autolinks
-    - [ ] www.example.com
+    - [x] `<url with spaces>`, `(parentheses)` and `"title"` *(read, not written)*
+- [x] Raw URLs, without the punctuation after them
     - [x] http://example.com
     - [x] https://example.com
-    - [ ] example@fake.com
-    - [ ] mailto:example@fake.com
-- [ ] Reference-style Links
+    - [x] www.example.com
+    - [ ] ~~example@fake.com~~ *(not planned)*
+- [x] Autolinks
+    - [x] <https://example.com>
+    - [x] <example@fake.com>
+    - [x] <mailto:example@fake.com>
+- [ ] ~~Reference-style Links~~ *(not planned: the address comes later)*
 - [x] Images
     - [x] `src` attr
 - [x] Horizontal rules
@@ -205,21 +226,22 @@ smd.parser_end(parser)
     - [x] With `***`
     - [x] With `___`
 - [x] Unordered lists
-- [x] Ordered lists
+- [x] Ordered lists, `1.` or `1)`
     - [x] `start` attr
 - [x] Task lists
 - [x] Nested lists
-- [ ] One-line nested lists
-- [ ] Adding Elements in Lists
+- [x] One-line nested lists
+- [x] Adding Elements in Lists
 - [x] Blockquotes
 - [x] Tables
-    - [ ] Align cols right/center
+    - [x] Align cols right/center
     - [ ] Multiline cells
 - [ ] Subscript
 - [ ] Superscript
 - [ ] Emoji Shortcodes
 - [ ] Html tags (e.g. `<div>`, `<span>`, `<a>`, `<img>`, etc.)
     - [x] Line breaks `<br>`, `<br/>`
+- [x] Entities: by number, and the common names (`&amp;`, `&nbsp;`, `&mdash;`…)
 - [x] LaTex tags for blocks `\[...\]`, `$$...$$` and inline `\(...\)` or `$...$`
     - [x] Pandoc's rules for `$` (`$5 and $10` is text)
     - [x] Off with `parser(renderer, {math: false})`

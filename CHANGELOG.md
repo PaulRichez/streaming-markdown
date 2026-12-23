@@ -4,6 +4,36 @@
 [thetarnav/streaming-markdown](https://github.com/thetarnav/streaming-markdown) (`streaming-markdown` on npm),
 by Damian Tarnawski. Versions up to 0.2.15 are the original's.
 
+## 0.4.0
+
+A custom renderer must handle `Attr.Unclosed` on inline tokens: it now says that a mark, a bracket or a backtick
+was never closed, and the token must go back to text. `default_renderer` does it for you.
+
+- `set_attr(Attr.Unclosed, opener)` is called on `Italic_*`, `Strong_*`, `Strike`, `Code_Inline`, `Link` and `Image`,
+  just before their `end_token`, when the block, the cell or the input that holds them ends without their closer.
+  Put the opener and the token's children in its place. `2**31 ms`, `*.test.ts`, `_name`, `items[0]`, `[INST]` and a
+  backtick alone are text again, where they used to style the rest of the paragraph or lose their brackets.
+- A mark after a space opens and never closes; one before a space never opens; `_` does neither inside a word.
+  So `**a 2 * 3**`, `_snake_case_` and `2**31, then **bold**` read as they should. `STEP_*, ACTIVITY_*` is text.
+- A code span closes on as many backticks as opened it. A newline in it is a space, and a blank line ends it.
+- A table's cell ends at its `|`, whatever is open in it. In a cell's code, `\|` is `|`.
+- `Attr.Align` (`ALIGN`, 64) is new, on `Table`: `"left,,right"`. A short row gets the cells it lacks.
+- A list item holds paragraphs, code, tables, quotes, headings and rules: the indentation of a line says which
+  item it is in. A paragraph after a nested list is no longer swallowed by its last item. Blank lines, however
+  many, do not end a list.
+- `- > quote`, `- ## heading` and `- - item` are blocks in their item. The `>` of a quote is not copied in its code.
+- An address ends where a reader sees it end: `https://e.com/docs.`, `(https://e.com)` and `**https://e.com**` link
+  the address alone. `www.e.com`, `<https://e.com>` and `<me@e.com>` are links.
+- `[a](url "title")`, `[a](<url with spaces>)` and `[a](x_(y))` have the right address. A picture in a link is in the
+  link, and a picture never closed ends with its paragraph. Addresses are written percent-encoded, as in
+  `u%20v`, and their entities are read: decide on the value `set_attr` gives you.
+- A stray mark in a link's text no longer loses the link: `[_app.tsx](url)`, `[*.css](url)`.
+- An `Image` can hold emphasis, as a `Link` does: `![**a** b](url)`.
+- `## Title ##`, `1)`, `[X]`, `~~~` fences and entities (by number, and the common names) are read. Only `1` starts a
+  list in the middle of a paragraph: `The\n2026. edition` is text. Tabs in code stay tabs.
+- Windows line ends (`\r\n`) are read as `\n`.
+- `smd.min.js` exports `Attr` and `Token`.
+
 ## 0.3.2
 
 A custom renderer should handle the new `Attr.Unclosed`: it marks an `Equation_Block` that turned out not to be
