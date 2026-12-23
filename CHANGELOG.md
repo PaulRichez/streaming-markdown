@@ -4,6 +4,15 @@
 [thetarnav/streaming-markdown](https://github.com/thetarnav/streaming-markdown) (`streaming-markdown` on npm),
 by Damian Tarnawski. Versions up to 0.2.15 are the original's.
 
+## 0.4.1
+
+A link in brackets is a link again: `[[1](url)]`, as models write their sources, lost its address.
+
+- Brackets in a link's text are a `Link` of their own while it is not known which one is the link, and get
+  `Attr.Unclosed` when they are not: `[a [b] c](url)` is a `Link` that holds `a `, an unclosed `Link` and ` c`. What
+  the renderer draws once they are closed is the same. A link never ends up inside another one.
+- A mark right after an opening bracket opens and never closes: `2**31 (**bold**)` keeps its bold.
+
 ## 0.4.0
 
 A custom renderer must handle `Attr.Unclosed` on inline tokens: it now says that a mark, a bracket or a backtick

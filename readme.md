@@ -171,7 +171,8 @@ if (type === smd.Attr.Unclosed) element.replaceWith(value, ...element.childNodes
 ```
 
 The value is `*`, `_`, `**`, `__`, `~~`, `[`, `![`, or a code span's backticks and the space dropped after them. A
-`]` that no `(url)` follows is in the text of its `Link`. On an `Equation_Block`, `"$$"` or `"\\["`, the block ended
+`]` that no `(url)` follows is in the text of its `Link`. A `Link` can hold one that ends `Unclosed`, and one that ends
+`Unclosed` can hold a real link: `[[1](url)]`. On an `Equation_Block`, `"$$"` or `"\\["`, the block ended
 at a blank line or at a line that opens a block: the default renderer writes the opener (`[` for `\[`), a newline
 and the TeX.
 
