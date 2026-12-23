@@ -204,7 +204,11 @@ export const heading_to_level = (token) => {
  * @property {number      } table_state
  * @property {string      } code_open       - What opened the Code_Inline: its backticks, and the space dropped after them
  * @property {number      } strong_em       - Index of a Strong that *** opened with an Italic in it, 0 if none
- * @property {number      } link_depth      - Brackets opened inside a Link or Image's text, not yet closed
+ * @property {number      } link_depth      - Brackets opened inside a Link or Image's text, or parentheses in an address, not yet closed
+ * @property {string      } url             - Address of the Link or Image being read, without its title and escapes
+ * @property {string      } url_in          - Where the reading is in (address "title"): "" the address, ">" an address in < >, " " after it, else the character that ends the title
+ * @property {string      } url_tail        - Punctuation a Raw_URL may end before: held until what follows is known
+ * @property {boolean     } url_rerun       - Text being given back by an address that was not one: it opens no other
  * @property {string      } last_char       - Last character of the text already flushed but for underscores, "" after a token boundary
  * @property {boolean     } math            - Maths is recognised, see {@link Parser_Options}
  * @property {string      } eq_open         - Opener of the formula held back, or of the display block being written: "$", "\\(", "$$", "\\[" or ""
@@ -271,6 +275,10 @@ export function parser(renderer, options) {
         code_open  : "",
         strong_em  : 0,
         link_depth : 0,
+        url        : "",
+        url_in     : "",
+        url_tail   : "",
+        url_rerun  : false,
         last_char  : "",
         math       : options?.math !== false,
         eq_open    : "",
@@ -773,6 +781,73 @@ function is_alnum(charcode) {
            (charcode >= 97 && charcode <= 122)   // a-z
 }
 
+/**
+ * @param   {Parser} p
+ * @param   {number} token
+ * @returns {boolean} */
+function is_inside(p, token) {
+    return -1 !== idx_of_token(p, token, 1)
+}
+
+/**
+ * An address as a browser sends it. What is escaped already stays so.
+ * @param   {string} url
+ * @returns {string} */
+function encode_url(url) {
+    try {
+        return encodeURI(url).replace(/%25/g, "%")
+    } catch {
+        return url // half a surrogate pair
+    }
+}
+
+/**
+ * Write an address the text holds as a link: https://e.com, www.e.com, <https://e.com>, <a@e.com>
+ * @param   {Parser} p
+ * @param   {string} text
+ * @param   {string} prefix - What the address lacks: "http://" or "mailto:"
+ * @returns {void  } */
+function end_raw_url(p, text, prefix) {
+    p.renderer.set_attr(p.renderer.data, HREF, encode_url(prefix + text))
+    add_text(p)
+    end_token(p)
+}
+
+/**
+ * What follows [text] or ![text] is no address: they were text, and what was read of it is read
+ * again. That text opens no address itself, so each character is read twice at most.
+ * @param   {Parser} p
+ * @param   {string} char
+ * @returns {void  } */
+function url_flush(p, char) {
+    const held  = p.pending.slice(1)
+    const rerun = p.url_rerun
+    p.pending = ""
+    p.text   += ']'
+    add_text(p)
+    end_open_token(p)
+    p.url_rerun = true
+    parser_write(p, held)
+    p.url_rerun = rerun
+    parser_write(p, char)
+}
+
+/**
+ * [text](address) or ![text](address) is whole.
+ * @param   {Parser} p
+ * @returns {void  } */
+function url_end(p) {
+    p.renderer.set_attr(p.renderer.data, p.token === LINK ? HREF : SRC, encode_url(p.url))
+    end_token(p)
+    p.pending    = ""
+    p.link_depth = 0
+}
+
+const AUTOLINK    = /^[a-z][a-z0-9+.-]+:[^\s<>]*$/i
+const EMAIL       = /^[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(\.[\w-]+)+$/
+/* The longest <address> held back before it is given up as text */
+const AUTOLINK_MAX = 1024
+
 const SPACE       = /\s/
 const WORD        = /[\p{L}\p{N}]/u
 const PUNCTUATION = /[!-/:-@[-`{-~]/ // ASCII only: **「x」** opens after a letter
@@ -1119,9 +1194,10 @@ export function parser_write(p, chunk) {
 
             let to_write = pending_with_char
 
-            /* In a code span a newline is a space, which may be the one before its closer */
-            if (p.token === LINE_BREAK && p.tokens[p.len] === CODE_INLINE) {
-                p.token = CODE_INLINE
+            /* In a code span a newline is a space, which may be the one before its closer; in a
+               picture's description too */
+            if (p.token === LINE_BREAK && (p.tokens[p.len] === CODE_INLINE || is_inside(p, IMAGE))) {
+                p.token = p.tokens[p.len]
                 to_write = ' ' + to_write
             }
             /* Add a line break and continue in previous token */
@@ -1671,24 +1747,31 @@ export function parser_write(p, chunk) {
         }
         /* Raw URLs */
         case MAYBE_URL:
-            if ("http://"  === pending_with_char ||
-                "https://" === pending_with_char
+            if ("http://"  === p.pending ||
+                "https://" === p.pending ||
+                "www."     === p.pending
             ) {
-                add_text(p)
-                add_token(p, RAW_URL)
-                p.pending = pending_with_char
-                p.text    = pending_with_char
+                /* https://e — nothing is written before the address has begun */
+                if (is_alnum(char.charCodeAt(0))) {
+                    add_text(p)
+                    add_token(p, RAW_URL)
+                    p.link_depth = 0
+                    p.url_tail   = ""
+                    p.pending    = pending_with_char
+                    p.text       = pending_with_char
+                    continue
+                }
             }
             else
-            if ("http:/" [p.pending.length] === char ||
-                "https:/"[p.pending.length] === char
+            if ("http://" [p.pending.length] === char && "http://" .startsWith(p.pending) ||
+                "https://"[p.pending.length] === char && "https://".startsWith(p.pending) ||
+                "www."    [p.pending.length] === char && "www."    .startsWith(p.pending)
             ) {
                 p.pending = pending_with_char
+                continue
             }
-            else {
-                p.token = p.tokens[p.len]
-                parser_write(p, char)
-            }
+            p.token = p.tokens[p.len]
+            parser_write(p, char)
             continue
         case LINK:
         case IMAGE:
@@ -1705,9 +1788,13 @@ export function parser_write(p, chunk) {
                 [Link](url)
                      ^
                 */
-                if ('(' === char) {
+                if ('(' === char && !p.url_rerun) {
                     add_text(p)
-                    p.pending = pending_with_char
+                    p.pending    = pending_with_char
+                    p.link_depth = 0
+                    p.url        = ""
+                    p.url_in     = ""
+                    p.last_char  = ""
                 } else {
                     p.text += ']'
                     add_text(p)
@@ -1717,28 +1804,57 @@ export function parser_write(p, chunk) {
                 }
                 continue
             }
-            if (']' === p.pending[0] &&
-                '(' === p.pending[1]
-            ) {
+            if (']' === p.pending[0]) {
                 /*
-                [Link](url)
-                          ^
+                [Link](url "title")
+                         ^
                 */
-                if (')' === char) {
-                    const type = p.token === LINK ? HREF : SRC
-                    const url = p.pending.slice(2)
-                    p.renderer.set_attr(p.renderer.data, type, url)
-                    end_token(p)
-                    p.pending = ""
-                } else if ('\n' === char || '|' === char && -1 !== idx_of_token(p, TABLE_CELL, 1)) {
-                    p.text += p.pending
-                    p.pending = ""
-                    add_text(p)
-                    end_open_token(p)
-                    parser_write(p, char)
-                } else {
-                    p.pending += char
+                const space = SPACE.test(char)
+                if ('\n' === char || '|' === char && is_inside(p, TABLE_CELL)) {
+                    url_flush(p, char)
+                    continue
                 }
+                /* the character after a backslash is itself, punctuation without the backslash */
+                if ('\\' === p.last_char) {
+                    if ("" === p.url_in || ">" === p.url_in) p.url += PUNCTUATION.test(char) ? char : '\\' + char
+                    p.last_char = ""
+                    p.pending  += char
+                    continue
+                }
+                p.last_char = char
+                switch (p.url_in) {
+                case "":
+                    if (')' === char && 0 === p.link_depth) {
+                        url_end(p)
+                        continue
+                    }
+                    if ('(' === char) p.link_depth += 1
+                    if (')' === char) p.link_depth -= 1
+                    if      (space)                          p.url_in = "" === p.url ? "" : " "
+                    else if ('<' === char && "" === p.url)   p.url_in = ">"
+                    else if ('\\' !== char)                  p.url += char
+                    break
+                case ">":
+                    if      ('>' === char)  p.url_in = " "
+                    else if ('\\' !== char) p.url += char
+                    break
+                case " ":
+                    if (')' === char) {
+                        url_end(p)
+                        continue
+                    }
+                    if ('"' === char || "'" === char) p.url_in = char
+                    else if ('(' === char)            p.url_in = ")"
+                    else if (!space) {
+                        url_flush(p, char)
+                        continue
+                    }
+                    break
+                /* in the title */
+                default:
+                    if (p.url_in === char) p.url_in = " "
+                }
+                p.pending += char
                 continue
             }
             break
@@ -1746,35 +1862,32 @@ export function parser_write(p, chunk) {
             /* http://example.com?
                                  ^
             */
-            if (' ' === char ||
-                '\n'=== char ||
-                '\\'=== char
+            if (SPACE.test(char) || '<' === char || '\\' === char ||
+                '|' === char && is_inside(p, TABLE_CELL)
             ) {
-                p.renderer.set_attr(p.renderer.data, HREF, p.pending)
-                add_text(p)
-                end_token(p)
-                p.pending = char
-            } else {
-                p.text   += char
-                p.pending = pending_with_char
+                const tail = p.url_tail
+                end_raw_url(p, p.pending, 'w' === p.pending[0] ? "http://" : "")
+                p.pending  = ""
+                p.url_tail = ""
+                parser_write(p, tail + char)
+            }
+            /* https://example.com/docs). — the punctuation at the end is the sentence's, but not
+               the parenthesis that closes one of the address */
+            else if (')' === char ? 0 === p.link_depth : "(.,;:!?\"'*_~".includes(char)) {
+                if ('(' === char) p.link_depth += 1
+                p.url_tail += char
+            }
+            else {
+                if (')' === char) p.link_depth -= 1
+                p.text    += p.url_tail + char
+                p.pending += p.url_tail + char
+                p.url_tail = ""
             }
             continue
         case MAYBE_BR:
-            if (pending_with_char.startsWith("<br")) {
-                if (/* "<br" */
-                    pending_with_char.length === 3 ||
-                    /* "<br " */
-                    char === ' ' ||
-                    /* "<br/" | "<br /" */
-                    char === '/' && (pending_with_char.length === 4 ||
-                                     p.pending[p.pending.length-1] === ' ')
-                ) {
-                    p.pending = pending_with_char
-                    continue
-                }
-
-                /* "<br>" | "<br/>" */
-                if (char === '>') {
+            /* <br> | <br/> | <br /> */
+            if (/^<br *\/?$/.test(p.pending)) {
+                if ('>' === char) {
                     add_text(p)
                     p.token = p.tokens[p.len]
                     p.renderer.add_token(p.renderer.data, LINE_BREAK)
@@ -1783,12 +1896,37 @@ export function parser_write(p, chunk) {
                     p.pending = ""
                     continue
                 }
+                if (' ' === char && p.pending.length < AUTOLINK_MAX) {
+                    p.pending = pending_with_char
+                    continue
+                }
+            }
+            /* <https://example.com> | <me@example.com> */
+            if ('>' === char && !is_inside(p, LINK)) {
+                const text  = p.pending.slice(1)
+                const email = EMAIL.test(text)
+                if (email || AUTOLINK.test(text)) {
+                    add_token(p, RAW_URL)
+                    p.text = text
+                    end_raw_url(p, text, email ? "mailto:" : "")
+                    p.pending = ""
+                    continue
+                }
+            }
+            else if (!SPACE.test(char) && '<' !== char && '>' !== char &&
+                     (p.pending.length > 1 || is_alnum(char.charCodeAt(0))) &&
+                     p.pending.length < AUTOLINK_MAX &&
+                     !('|' === char && is_inside(p, TABLE_CELL))
+            ) {
+                p.pending = pending_with_char
+                continue
             }
             // Fail
-            p.token = p.tokens[p.len]
-            p.text += '<'
-            p.pending = p.pending.slice(1)
-            parser_write(p, char)
+            const rest = p.pending.slice(1) + char
+            p.token   = p.tokens[p.len]
+            p.text   += '<'
+            p.pending = ""
+            parser_write(p, rest)
             continue
         }
 
@@ -1798,9 +1936,9 @@ export function parser_write(p, chunk) {
         switch (p.pending[0]) {
         /* Escape character */
         case '\\':
-            if (p.token === IMAGE ||
-                p.token === EQUATION_BLOCK ||
-                p.token === EQUATION_INLINE)
+            if (p.token === EQUATION_BLOCK ||
+                p.token === EQUATION_INLINE ||
+                is_inside(p, IMAGE))
                 break
 
             /* Without maths, \( and \[ are escapes like any other */
@@ -1843,9 +1981,8 @@ export function parser_write(p, chunk) {
             }
             /* # *a — the line ends the heading, whatever is open in it */
             let block = p.len
-            while (is_inline(p.tokens[block]) && IMAGE !== p.token) block -= 1
+            while (is_inline(p.tokens[block])) block -= 1
             switch (p.tokens[block]) {
-            case IMAGE:
             case EQUATION_BLOCK:
             case EQUATION_INLINE:
                 break
@@ -1870,19 +2007,19 @@ export function parser_write(p, chunk) {
             break
         /* <br> */
         case '<':
-            if (p.token !== IMAGE &&
-                p.token !== EQUATION_BLOCK &&
-                p.token !== EQUATION_INLINE
+            if (p.token !== EQUATION_BLOCK &&
+                p.token !== EQUATION_INLINE &&
+                !is_inside(p, IMAGE)
             ) {
                 add_text(p)
-                p.pending = pending_with_char
                 p.token = MAYBE_BR
+                parser_write(p, char)
                 continue
             }
             break
         /* `Code Inline` */
         case '`':
-            if (p.token === IMAGE) break
+            if (is_inside(p, IMAGE)) break
 
             if ('`' === char) {
                 p.fence_start += 1
@@ -1901,8 +2038,7 @@ export function parser_write(p, chunk) {
         case '_':
         case '*':
         case '~':
-            if (p.token === IMAGE ||
-                p.token === EQUATION_BLOCK ||
+            if (p.token === EQUATION_BLOCK ||
                 p.token === EQUATION_INLINE)
                 break
             if (char === p.pending[0]) {
@@ -1926,7 +2062,7 @@ export function parser_write(p, chunk) {
         /* $eq$ | $$eq$$ — without maths, $ is text */
         case '$':
             if (p.math &&
-                p.token !== IMAGE &&
+                !is_inside(p, IMAGE) &&
                 p.token !== STRIKE &&
                 p.token !== EQUATION_BLOCK &&
                 "$" === p.pending
@@ -1957,11 +2093,11 @@ export function parser_write(p, chunk) {
             break
         /* [Image](url) */
         case '[':
-            if (p.token !== IMAGE &&
-                p.token !== LINK &&
+            if (']' !== char &&
                 p.token !== EQUATION_BLOCK &&
                 p.token !== EQUATION_INLINE &&
-                ']' !== char
+                !is_inside(p, LINK) &&
+                !is_inside(p, IMAGE)
             ) {
                 add_text(p)
                 add_token(p, LINK)
@@ -1978,9 +2114,7 @@ export function parser_write(p, chunk) {
             break
         /* ![Image](url) */
         case '!':
-            if (!(p.token === IMAGE) &&
-                '[' === char
-            ) {
+            if ('[' === char && !is_inside(p, IMAGE)) {
                 add_text(p)
                 add_token(p, IMAGE)
                 p.link_depth = 0
@@ -1996,22 +2130,26 @@ export function parser_write(p, chunk) {
             break
         }
 
-        /* foo http://...
-        |      ^  not right after a $ (GFM: US$http://, $$http://), maths or not
+        /* foo http://...  (www.e.com
+        |      ^           ^
+           not inside a word, nor right after a $ (GFM: US$http://, $$http://), maths or not,
+           nor as the value of an HTML attribute: href="https://
         */
-        if (p.token !== IMAGE &&
-            p.token !== LINK &&
-            p.token !== EQUATION_BLOCK &&
-            p.token !== EQUATION_INLINE &&
-            'h' === char &&
-           (" " === p.pending ||
-            ""  === p.pending && '$' !== text_end(p))
-        ) {
-            p.text   += p.pending
-            p.pending = char
+        if ('h' === char || 'w' === char) {
+            const prev = p.pending || text_end(p)
+            if (!/[A-Za-z0-9$=]$/.test(prev) &&
+                !(('"' === prev || "'" === prev) && '=' === text_end(p)) &&
+                p.token !== EQUATION_BLOCK &&
+                p.token !== EQUATION_INLINE &&
+                !is_inside(p, LINK) &&
+                !is_inside(p, IMAGE)
+            ) {
+                p.text   += p.pending
+                p.pending = char
 
-            p.token = MAYBE_URL
-            continue
+                p.token = MAYBE_URL
+                continue
+            }
         }
 
         /*

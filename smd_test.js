@@ -3246,7 +3246,7 @@ for (const [title, md, expected] of CODE_CASES) {
 const CELL_CASES = [
     ["a glob", "| *.tsx | demo |", [[" ", unclosed(Italic_Ast, "*", ".tsx ")], [" demo "]]],
     ["bold and a bracket", "| **a [b | c |", [[" ", unclosed(Strong_Ast, "**", "a ", unclosed(Link, "[", "b "))], [" c "]]],
-    ["a link cut by it", "| [a](b | c |", [[" ", unclosed(Link, "[", "a](b ")], [" c "]]],
+    ["a link cut by it", "| [a](b | c |", [[" ", unclosed(Link, "[", "a]"), "(b "], [" c "]]],
     ["an escaped one is text", "| **a \\| b** | c |", [[" ", node(Strong_Ast, "a | b"), " "], [" c "]]],
 ]
 for (const [title, md, cells] of CELL_CASES) {
@@ -3256,4 +3256,88 @@ for (const [title, md, cells] of CELL_CASES) {
 
 for (const mark of ["`", "`a ", "` ", "``a` "]) {
     test_time("Code span: 20 000 characters of " + JSON.stringify(mark), "a " + mark.repeat(20_000 / mark.length), 100)
+}
+
+/*
+ Where an address ends: in the text, between < and >, in a link and in a picture
+*/
+
+/** @param {string} href @param {string=} text */
+const url = (href, text) => ({type: smd.Token.Raw_URL, children: [text ?? href], attrs: {[smd.Attr.Href]: href}})
+/** @param {string} src @param {...*} children */
+const image = (src, ...children) => ({type: smd.Token.Image, children, attrs: {[smd.Attr.Src]: src}})
+
+/** @type {[string, *[]][]} */
+const ADDRESS_CASES = [
+    /* in the text */
+    ["Voir https://e.com/docs.", ["Voir ", url("https://e.com/docs"), "."]],
+    ["https://e.com/docs... fin", [url("https://e.com/docs"), "... fin"]],
+    ["(https://e.com/a)", ["(", url("https://e.com/a"), ")"]],
+    ["(voir https://e.com/wiki/Python_(langage)).", ["(voir ", url("https://e.com/wiki/Python_(langage)"), ")."]],
+    ["https://e.com/a.b,c?d=1&e=2#f, puis", [url("https://e.com/a.b,c?d=1&e=2#f"), ", puis"]],
+    ["\"https://e.com/a\" et « https://e.com »", ["\"", url("https://e.com/a"), "\" et « ", url("https://e.com"), " »"]],
+    ["voir:https://e.com", ["voir:", url("https://e.com")]],
+    ["访问https://e.com 吧", ["访问", url("https://e.com"), " 吧"]],
+    ["xhttps://e.com", ["xhttps://e.com"]],
+    ["**https://e.com/x**", [node(Strong_Ast, url("https://e.com/x"))]],
+    ["_https://e.com/a_b_ fin", [node(Italic_Und, url("https://e.com/a_b")), " fin"]],
+    ["~~https://e.com/x~~.", [node(Strike, url("https://e.com/x")), "."]],
+    ["https://e.com/a*b*c", [url("https://e.com/a*b*c")]],
+    ["https://e.com/é%20x", [url("https://e.com/%C3%A9%20x", "https://e.com/é%20x")]],
+    ["https://e.com/a<br>b", [url("https://e.com/a"), BR, "b"]],
+    ["https:// et http://", ["https:// et http://"]],
+    ["www.e.com, www. et wwww.e.com", [url("http://www.e.com", "www.e.com"), ", www. et wwww.e.com"]],
+    ["<a href=\"https://e.com\" b='https://e.com' c=https://e.com>", ["<a href=\"https://e.com\" b='https://e.com' c=https://e.com>"]],
+    /* between < and > */
+    ["<https://e.com> <mailto:a@e.com>", [url("https://e.com"), " ", url("mailto:a@e.com")]],
+    ["<a.b@e.com>", [url("mailto:a.b@e.com", "a.b@e.com")]],
+    ["<https://e.com/a b>", ["<", url("https://e.com/a"), " b>"]],
+    ["Promise<void> et <My*Button*> a<b>c", ["Promise<void> et <My", node(Italic_Ast, "Button"), "> a<b>c"]],
+    ["1<2 et <", ["1<2 et <"]],
+    ["[<https://e.com> et **https://e.com**](u)", [link("u", "<https://e.com> et ", node(Strong_Ast, "https://e.com"))]],
+    /* in a link */
+    ["[a](u \"titre\") [a](u 'ti)tre') [a](u (titre))", [link("u", "a"), " ", link("u", "a"), " ", link("u", "a")]],
+    ["[a](u \"un \\\"mot\\\")\") b", [link("u", "a"), " b"]],
+    ["[a](<u v>) [a](<x)y> \"t\")", [link("u%20v", "a"), " ", link("x)y", "a")]],
+    ["[a](x_(y)) [a](x\\)y) [a]( u )", [link("x_(y)", "a"), " ", link("x)y", "a"), " ", link("u", "a")]],
+    ["[a](é%20%) [a]()", [link("%C3%A9%20%", "a"), " ", link("", "a")]],
+    ["[a](u v) **b**", [unclosed(Link, "[", "a]"), "(u v) ", node(Strong_Ast, "b")]],
+    ["[a](voir [b](u))", [unclosed(Link, "[", "a]"), "(voir ", link("u", "b"), ")"]],
+    ["[a](<u>v)", [unclosed(Link, "[", "a]"), "(<u>v)"]],
+    ["[a](u", [unclosed(Link, "[", "a]"), "(u"]],
+    ["[a](u \"t", [unclosed(Link, "[", "a]"), "(u \"t"]],
+    ["[a](u\nb", [unclosed(Link, "[", "a]"), "(u", BR, "b"]],
+    /* in a picture */
+    ["![a](u \"t\") ![a](x_(y))", [image("u", "a"), " ", image("x_(y)", "a")]],
+    ["[![b](i.svg)](u)", [link("u", image("i.svg", "b"))]],
+    ["[a ![b [c]](i.svg) d](u)", [link("u", "a ", image("i.svg", "b [c]"), " d")]],
+    ["![**alt** riche](u)", [image("u", node(Strong_Ast, "alt"), " riche")]],
+    ["![un_nom `x` <br> https://e.com](u)", [image("u", "un_nom `x` <br> https://e.com")]],
+    ["![a\nb](u)", [image("u", "a b")]],
+    ["![a] b", [unclosed(smd.Token.Image, "![", "a]"), " b"]],
+    ["![a](u", [unclosed(smd.Token.Image, "![", "a]"), "(u"]],
+]
+for (const [md, children] of ADDRESS_CASES) {
+    const expected = [node(Paragraph, ...children)]
+    test_single_write("Address: " + md, md, expected)
+    test_chunked_write("Address: " + md, md, expected)
+}
+{
+    const expected = [
+        node(Paragraph, unclosed(smd.Token.Image, "![", "a")),
+        node(Paragraph, "b ", node(Strong_Ast, "c"))]
+    test_single_write("Address: a blank line ends a picture never closed", "![a\n\nb **c**", expected)
+    test_chunked_write("Address: a blank line ends a picture never closed", "![a\n\nb **c**", expected)
+}
+test_single_write("Address: a cell ends at its pipe, in an address too",
+    "| https://e.com/a|b | <https://e.com|c> |",
+    [table([[" ", url("https://e.com/a")], ["b "], [" <", url("https://e.com")], ["c> "]])])
+
+for (const [first, repeat] of [
+    ["[a](", "("], ["[a](", "()"], ["[a](", "x[a]("], ["[a](u \"", "x"], ["[a](u ", "\\\""], ["[a](<", "x"],
+    ["https://a.b/", ")"], ["https://a.b/", "."], ["https://a.b/", "()"], ["https://a.b/", "("], ["", "https://a.b/)"],
+    ["", "["], ["", "!["], ["", "[a]("], ["", "<a"], ["<", "a"], ["", "<a:"],
+]) {
+    test_time("Address: 20 000 characters of " + JSON.stringify(first) + " then " + JSON.stringify(repeat),
+        first + repeat.repeat(20_000 / repeat.length), 100)
 }
