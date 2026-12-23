@@ -218,7 +218,8 @@ export const heading_to_level = (token) => {
  * @property {number      } table_filled    - Empty cells added to short rows, in all the tables
  * @property {string      } code_open       - What opened the Code_Inline: its backticks, and the space dropped after them
  * @property {number      } strong_em       - Index of a Strong that *** opened with an Italic in it, 0 if none
- * @property {number      } link_depth      - Brackets opened inside a Link or Image's text, or parentheses in an address, not yet closed
+ * @property {number      } link_depth      - Brackets opened inside an Image's text, or parentheses in an address, not yet closed
+ * @property {number      } link_none       - The Links up to this index hold a link already: they are text
  * @property {string      } url             - Address of the Link or Image being read, without its title and escapes
  * @property {string      } url_in          - Where the reading is in (address "title"): "" the address, ">" an address in < >, " " after it, else the character that ends the title
  * @property {string      } url_tail        - Punctuation a Raw_URL may end before: held until what follows is known
@@ -300,6 +301,7 @@ export function parser(renderer, options) {
         code_open  : "",
         strong_em  : 0,
         link_depth : 0,
+        link_none  : 0,
         url        : "",
         url_in     : "",
         url_tail   : "",
@@ -431,6 +433,7 @@ function push_text(p, text) {
 function end_token(p) {
     p.last_char = ""
     p.len -= 1
+    p.link_none = Math.min(p.link_none, p.len)
     p.token = /** @type {Token} */ (p.tokens[p.len])
     p.renderer.end_token(p.renderer.data)
 }
@@ -489,6 +492,15 @@ function add_token(p, token) {
     p.tokens[p.len] = token
     p.token = token
     p.renderer.add_token(p.renderer.data, token)
+}
+
+/**
+ * @param   {Parser} p
+ * @param   {Token } token - A line break or a rule: it holds nothing
+ * @returns {void  } */
+function add_leaf(p, token) {
+    p.renderer.add_token(p.renderer.data, token)
+    p.renderer.end_token(p.renderer.data)
 }
 
 /**
@@ -941,8 +953,10 @@ function url_flush(p, char) {
  * @param   {Parser} p
  * @returns {void  } */
 function url_end(p) {
-    p.renderer.set_attr(p.renderer.data, p.token === LINK ? HREF : SRC, encode_url(p.url))
+    const link = p.token === LINK
+    p.renderer.set_attr(p.renderer.data, link ? HREF : SRC, encode_url(p.url))
     end_token(p)
+    if (link) p.link_none = p.len
     p.pending    = ""
     p.link_depth = 0
 }
@@ -954,6 +968,7 @@ const EMAIL       = /^[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(\.[\w-]+)+$/
 const AUTOLINK_MAX = 1024
 
 const SPACE       = /\s/
+const OPENING     = /[\s\p{Ps}\p{Pi}]/u // a space or an opening bracket: (**bold**)
 const WORD        = /[\p{L}\p{N}]/u
 const PUNCTUATION = /[!-/:-@[-`{-~]/ // ASCII only: **「x」** opens after a letter
 
@@ -961,7 +976,7 @@ const PUNCTUATION = /[!-/:-@[-`{-~]/ // ASCII only: **「x」** opens after a le
  * A run of `*`, `_` or `~` has ended: end or add the emphasis it stands for, or write it as text.
  * The run is in `p.pending`; more than three marks are text.
  *
- * A mark after a space never closes, and one before a space never opens. Between two others it
+ * A mark after a space or an opening bracket never closes, and one before a space never opens. Between two others it
  * closes what it can, else it opens; but `_` does neither inside a word, and no mark opens
  * between a word and punctuation (`STEP_*, ACTIVITY_*`). A closer ends what was left open inside.
  * @param   {Parser} p
@@ -980,7 +995,7 @@ function read_marks(p, char) {
     let left = p.pending.length
     p.pending = ""
 
-    if (left < 4 && !SPACE.test(prev) && !('_' === symbol && WORD.test(char))) {
+    if (left < 4 && !OPENING.test(prev) && !('_' === symbol && WORD.test(char))) {
         while (left > 0) {
             let idx = p.len
             /* the innermost emphasis this many marks close: ** closes a strong first */
@@ -1189,8 +1204,7 @@ export function parser_write(p, chunk) {
                     case '\n':
                         if (p.hr_chars < 3) break
                         end_tokens_to_line(p)
-                        p.renderer.add_token(p.renderer.data, RULE)
-                        p.renderer.end_token(p.renderer.data)
+                        add_leaf(p, RULE)
                         clear_root_pending(p)
                         p.blockquote_idx = 0
                         p.hr_chars = 0
@@ -1318,8 +1332,7 @@ export function parser_write(p, chunk) {
             /* Add a line break and continue in previous token */
             else if (p.token === LINE_BREAK) {
                 p.token = p.tokens[p.len]
-                p.renderer.add_token(p.renderer.data, LINE_BREAK)
-                p.renderer.end_token(p.renderer.data)
+                add_leaf(p, LINE_BREAK)
                 p.last_char = '\n'
             }
             /* The text of a list item, which may start with its [ ] box */
@@ -1913,8 +1926,7 @@ export function parser_write(p, chunk) {
                 if ('>' === char) {
                     add_text(p)
                     p.token = p.tokens[p.len]
-                    p.renderer.add_token(p.renderer.data, LINE_BREAK)
-                    p.renderer.end_token(p.renderer.data)
+                    add_leaf(p, LINE_BREAK)
                     p.last_char = '\n'
                     p.pending = ""
                     continue
@@ -2137,40 +2149,46 @@ export function parser_write(p, chunk) {
             if (p.token === EQUATION_BLOCK ||
                 p.token === EQUATION_INLINE)
                 break
-            /* [a [b] c](url)
-                  ^ a bracket inside the text: counted, so its `]` does not end the text
+            /* ![a [b] c](url)
+                   ^ a bracket in a description: counted, so its `]` does not end it
             */
-            if (is_inside(p, LINK) || is_inside(p, IMAGE)) {
+            if (is_inside(p, IMAGE)) {
                 p.link_depth += 1
                 break
             }
-            if (']' !== char) {
+            /* a[] */
+            if (']' === char) {
+                p.text += pending_with_char
+                p.pending = ""
+                continue
+            }
+            /* [[1](url)] — one in another may be the link: each is a token, and what is none is text */
+            if (p.len - block_idx(p) < INLINE_DEPTH_MAX) {
                 add_text(p)
                 add_token(p, LINK)
-                p.link_depth = 0
                 p.pending = char
                 continue
             }
             break
-        /* [a [b] *c](url)
-                 ^        ^ the first closes a bracket the text opened, the second ends the text,
-                            whatever is open in it
+        /* [a *b](url)
+                  ^ ends the text, whatever is open in it. A link that holds one is none (CommonMark)
         */
         case ']': {
             let idx = p.len
             while (is_inline(p.tokens[idx]) && LINK !== p.tokens[idx] && IMAGE !== p.tokens[idx]) idx -= 1
             if (!is_inline(p.tokens[idx])) break
-            if (p.link_depth > 0) {
+            if (IMAGE === p.tokens[idx] && p.link_depth > 0) {
                 p.link_depth -= 1
                 break
             }
             add_text(p)
             end_tokens_to_len(p, idx)
-            if ('(' === char && !p.url_rerun) {
-                p.pending   = pending_with_char
-                p.url       = ""
-                p.url_in    = ""
-                p.last_char = ""
+            if ('(' === char && !p.url_rerun && idx > p.link_none) {
+                p.pending    = pending_with_char
+                p.link_depth = 0
+                p.url        = ""
+                p.url_in     = ""
+                p.last_char  = ""
             } else {
                 url_flush(p, char)
             }

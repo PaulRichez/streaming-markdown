@@ -844,6 +844,13 @@ test_chunked_write("Underscores inside words of a sentence",
     }]
 )
 
+/**
+ * Brackets in a link's text: a link of their own while it is not known which one is the link.
+ * @param {...*} children */
+function bracket(...children) {
+    return {type: smd.Token.Link, attrs: {[smd.Attr.Unclosed]: "["}, children}
+}
+
 test_chunked_write("Link with brackets in text and underscores",
     "see [[1] read_me.md](url) _now_",
     [{
@@ -851,7 +858,7 @@ test_chunked_write("Link with brackets in text and underscores",
         children: ["see ", {
             type    : smd.Token.Link,
             attrs   : {[smd.Attr.Href]: "url"},
-            children: ["[1] read_me.md"],
+            children: [bracket("1]"), " read_me.md"],
         }, " ", {
             type    : smd.Token.Italic_Und,
             children: ["now"],
@@ -984,7 +991,7 @@ test_single_write("Link with brackets in text",
         children: [{
             type    : smd.Token.Link,
             attrs   : {[smd.Attr.Href]: "url"},
-            children: ["a [b] c"],
+            children: ["a ", bracket("b]"), " c"],
         }]
     }]
 )
@@ -996,7 +1003,7 @@ test_single_write("Link with a bracketed number as text",
         children: [{
             type    : smd.Token.Link,
             attrs   : {[smd.Attr.Href]: "url"},
-            children: ["[1]"],
+            children: [bracket("1]")],
         }]
     }]
 )
@@ -1008,7 +1015,7 @@ test_single_write("Link with nested brackets in text",
         children: ["see ", {
             type    : smd.Token.Link,
             attrs   : {[smd.Attr.Href]: "url"},
-            children: ["a [b [c]] d"],
+            children: ["a ", bracket("b ", bracket("c]"), "]"), " d"],
         }, " now"]
     }]
 )
@@ -1020,7 +1027,7 @@ test_single_write("Link after a link with brackets",
         children: [{
             type    : smd.Token.Link,
             attrs   : {[smd.Attr.Href]: "a"},
-            children: ["[1]"],
+            children: [bracket("1]")],
         }, " and ", {
             type    : smd.Token.Link,
             attrs   : {[smd.Attr.Href]: "c"},
@@ -3136,6 +3143,8 @@ const UNCLOSED_CASES = [
         ["La méthode ", unclosed(Italic_Und, "_", "onItsCall appelle.")]],
     ["a power, then real bold", "dépasse 2**31 ms, puis **gras** fin.",
         ["dépasse 2", unclosed(Strong_Ast, "**", "31 ms, puis ", node(Strong_Ast, "gras"), " fin.")]],
+    ["a power, then real bold in brackets", "2**31 (**gras**) et «**fin**»",
+        ["2", unclosed(Strong_Ast, "**", "31 (", node(Strong_Ast, "gras"), ") et «", node(Strong_Ast, "fin"), "»")]],
     ["two globs, then real bold", "les *.test.ts et *.spec.ts sont **lus**.",
         ["les ", unclosed(Italic_Ast, "*", ".test.ts et ",
             unclosed(Italic_Ast, "*", ".spec.ts sont ", node(Strong_Ast, "lus"), "."))]],
@@ -3556,9 +3565,17 @@ const BRACKET_CASES = [
     ["Edit [_app.tsx](a) and [_doc.tsx](b).",
         [para("Edit ", link("a", unclosed(Italic_Und, "_", "app.tsx")), " and ", link("b", unclosed(Italic_Und, "_", "doc.tsx")), ".")]],
     ["[*.css](a), [*.js](b)", [para(link("a", unclosed(Italic_Ast, "*", ".css")), ", ", link("b", unclosed(Italic_Ast, "*", ".js")))]],
-    ["[2**31](u) [**kw [a] b](u)", [para(link("u", "2", unclosed(Strong_Ast, "**", "31")), " ", link("u", unclosed(Strong_Ast, "**", "kw [a] b")))]],
+    ["[2**31](u) [**kw [a] b](u)", [para(link("u", "2", unclosed(Strong_Ast, "**", "31")), " ", link("u", unclosed(Strong_Ast, "**", "kw ", bracket("a]"), " b")))]],
     ["![_fig 1](u) [![*x](i)](u)", [para(image("u", unclosed(Italic_Und, "_", "fig 1")), " ", link("u", image("i", unclosed(Italic_Ast, "*", "x"))))]],
     ["t[*i] puis [a](u)", [para("t", unclosed(Link, "[", unclosed(Italic_Ast, "*", "i"), "]"), " puis ", link("u", "a"))]],
+    /* a link in brackets: the inner one is the link, and none holds another */
+    ["Trips [[1](a)] and [see [2](b), [3](c)].",
+        [para("Trips ", unclosed(Link, "[", link("a", "1"), "]"), " and ",
+            unclosed(Link, "[", "see ", link("b", "2"), ", ", link("c", "3"), "]"), ".")]],
+    ["[[1](a)](b) [c](d)", [para(unclosed(Link, "[", link("a", "1"), "]"), "(b) ", link("d", "c"))]],
+    ["[**[1](a)**, [t[0]](b)", [para(unclosed(Link, "[", node(Strong_Ast, link("a", "1")), ", ",
+        link("b", "t", unclosed(Link, "[", "0]"))))]],
+    ["[a](x(y z) [[b]](c) [d[]](e)", [para(unclosed(Link, "[", "a]"), "(x(y z) ", link("c", unclosed(Link, "[", "b]")), " ", link("e", "d[]"))]],
     ["*[a](u)* [*b*](u)", [para(node(Italic_Ast, link("u", "a")), " ", link("u", node(Italic_Ast, "b")))]],
     ["```js\r\nx\r\n\r\ny\r\n```\r\nb\r\n\r\nc\r\nd", [{...fence("x\n\ny"), attrs: {[smd.Attr.Lang]: "js"}}, para("b"), para("c", BR, "d")]],
     ["## a ##\r\n- b\r\n  - c\r\n\r\n|d|\r\n|-:|\r\n", [h2("a "), ul(li("b", ul(li("c")))), aligned("right", [["d"]])]],
