@@ -2406,7 +2406,7 @@ test_math("Math: blank lines around the TeX: no empty formula",
 test_steps("Math: a $$ block is added at its first character of TeX", [
     ["$$\n",   [math_p()]],
     ["  ",     [math_p()]],
-    ["x",      [math_p(math_block(" "))]],
+    ["x",      [math_p(math_block(" x"))]],
     ["^2\n",   [math_p(math_block(" x^2"))]],
     ["$$",     [math_p(math_block(" x^2\n"))]],
 ])
@@ -2644,7 +2644,7 @@ test_steps("Maths on: the text after $5 waits for a closer", [
     [null,         [math_p("costs $5 and more")]],
 ])
 test_steps("Maths off: \\( is written at once", [
-    ["\\(x",  [math_p("(")]],
+    ["\\(x",  [math_p("(x")]],
     ["\\)",   [math_p("(x)")]],
 ], MATH_OFF)
 
@@ -3198,8 +3198,8 @@ test_single_write("Unclosed: each block ends its own marks",
 )
 
 test_steps("Unclosed: said when the reply ends, not before", [
-    ["Voici un **gras pas", [node(Paragraph, "Voici un ", node(Strong_Ast, "gras pa"))]],
-    [" fini",               [node(Paragraph, "Voici un ", node(Strong_Ast, "gras pas fin"))]],
+    ["Voici un **gras pas", [node(Paragraph, "Voici un ", node(Strong_Ast, "gras pas"))]],
+    [" fini",               [node(Paragraph, "Voici un ", node(Strong_Ast, "gras pas fini"))]],
     [null,                  [node(Paragraph, "Voici un ", unclosed(Strong_Ast, "**", "gras pas fini"))]],
 ])
 
@@ -3612,3 +3612,21 @@ t.test("The default renderer never counts a row's cells, nor walks a block, agai
     delete global.document
     assert.ok(walks < 50, walks + " walks")
 })
+
+/*
+ A reply that pauses shows every letter it has: only what may still open something is held
+*/
+for (const [md, shown] of [
+    ["Hello", para("Hello")],
+    ["Wait. Hello, w\u00f4rld", para("Wait. Hello, w\u00f4rld")],
+    ["**bold", para(node(Strong_Ast, "bold"))],
+    ["- item 2", ul(li("item 2"))],
+    ["## Title", h2("Title")],
+    ["\u5b89\u88c5\u3002", para("\u5b89\u88c5\u3002")],
+    ["| a", node(smd.Token.Table, node(smd.Token.Table_Row, node(smd.Token.Table_Cell, " a")))],
+    ["[link", para(node(Link, "link"))],
+    ["a *", para("a ")],
+    ["see h", para("see ")],
+]) {
+    test_steps("Paused: " + JSON.stringify(md), [[/** @type {string} */(md), [shown]]])
+}

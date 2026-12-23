@@ -245,11 +245,10 @@ const EQ_DISPLAY_MAX = 4096
 
 /* Tags of an HTML block that can interrupt a paragraph (part of CommonMark's type 6 list):
    such a line ends a display formula, see line_opens. <x, y> is TeX. */
-const HTML_BLOCK_TAGS = [
-    "address", "article", "aside", "blockquote", "details", "dialog", "div", "dl", "fieldset",
-    "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main",
-    "nav", "ol", "p", "pre", "script", "section", "style", "table", "textarea", "ul",
-]
+const HTML_BLOCK_TAGS = (
+    "address article aside blockquote details dialog div dl fieldset figure footer form h1 h2 h3 h4 " +
+    "h5 h6 header hr li main nav ol p pre script section style table textarea ul"
+).split(" ")
 
 /**
  * @typedef  {object  } Parser_Options
@@ -613,7 +612,7 @@ function line_opens(p, char, display, lists) {
     case undefined:
         if ('>' === char || '|' === char && !display) return 1
         if ("#-*_".includes(char) ||
-            lists   && ('+' === char || is_digit(char.charCodeAt(0))) ||
+            lists   && ('+' === char || is_digit(char)) ||
             display && "`~<".includes(char)
         ) break
         return 0
@@ -652,7 +651,7 @@ function line_opens(p, char, display, lists) {
     default: {
         const last = line[line.length-1]
         if ('.' === last || ')' === last) return ' ' === char ? 1 : 0
-        if ('.' === char || ')' === char && display || is_digit(char.charCodeAt(0)) && line.length < 9) break
+        if ('.' === char || ')' === char && display || is_digit(char) && line.length < 9) break
         return 0
     }
     }
@@ -862,19 +861,17 @@ function clear_root_pending(p) {
 }
 
 /**
- * @param   {number} charcode
+ * @param   {string} char
  * @returns {boolean} */
-function is_digit(charcode) {
-    return charcode >= 48 && charcode <= 57 // 0-9
+function is_digit(char) {
+    return char >= '0' && char <= '9'
 }
 
 /**
- * @param   {number} charcode
+ * @param   {string} char
  * @returns {boolean} */
-function is_alnum(charcode) {
-    return is_digit(charcode)                 || // 0-9
-           (charcode >= 65 && charcode <= 90) || // A-Z
-           (charcode >= 97 && charcode <= 122)   // a-z
+function is_alnum(char) {
+    return /^[A-Za-z0-9]/.test(char)
 }
 
 /**
@@ -968,6 +965,7 @@ const EMAIL       = /^[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(\.[\w-]+)+$/
 const AUTOLINK_MAX = 1024
 
 const SPACE       = /\s/
+const HELD        = /[\s!-'*<>[-`|~]/ // what may open or close something with what follows
 const OPENING     = /[\s\p{Ps}\p{Pi}]/u // a space or an opening bracket: (**bold**)
 const WORD        = /[\p{L}\p{N}]/u
 const PUNCTUATION = /[!-/:-@[-`{-~]/ // ASCII only: **「x」** opens after a letter
@@ -1296,11 +1294,7 @@ export function parser_write(p, chunk) {
                     if (' ' !== char || !add_list_item(p, LIST_ORDERED, p.pending.length+1)) break // fail
                     continue
                 } else {
-                    const char_code = char.charCodeAt(0)
-                    if (46 === char_code || // '.'
-                        41 === char_code || // ')'
-                        is_digit(char_code) // 0-9
-                    ) {
+                    if ('.' === char || ')' === char || is_digit(char)) {
                         p.pending = pending_with_char
                         continue
                     }
@@ -1744,7 +1738,7 @@ export function parser_write(p, chunk) {
                      ^ a closer followed by a digit is not one ($x$5): the formula was text
                 */
                 else {
-                    if (is_digit(char.charCodeAt(0))) {
+                    if (is_digit(char)) {
                         p.pending = '$'
                         eq_flush(p)
                     } else {
@@ -1823,7 +1817,7 @@ export function parser_write(p, chunk) {
         /* Raw URLs */
         case MAYBE_URL:
             /* https://e — nothing is written before the address has begun */
-            if (URL_STARTS.includes(p.pending) && is_alnum(char.charCodeAt(0))) {
+            if (URL_STARTS.includes(p.pending) && is_alnum(char)) {
                 add_text(p)
                 add_token(p, RAW_URL)
                 p.link_depth = 0
@@ -1949,7 +1943,7 @@ export function parser_write(p, chunk) {
                 }
             }
             else if (!SPACE.test(char) && '<' !== char && '>' !== char &&
-                     (p.pending.length > 1 || is_alnum(char.charCodeAt(0))) &&
+                     (p.pending.length > 1 || is_alnum(char)) &&
                      p.pending.length < AUTOLINK_MAX &&
                      !('|' === char && is_inside(p, TABLE_CELL))
             ) {
@@ -1999,7 +1993,7 @@ export function parser_write(p, chunk) {
                 continue
             default:
                 p.pending = ""
-                p.text += is_alnum(char.charCodeAt(0)) ? pending_with_char : char
+                p.text += is_alnum(char) ? pending_with_char : char
                 continue
             }
         /* Newline */
@@ -2085,7 +2079,7 @@ export function parser_write(p, chunk) {
             if (p.token === EQUATION_BLOCK ||
                 p.token === EQUATION_INLINE)
                 break
-            if (p.pending.length < 10 && (is_alnum(char.charCodeAt(0)) || '#' === char)) {
+            if (p.pending.length < 10 && (is_alnum(char) || '#' === char)) {
                 p.pending = pending_with_char
                 continue
             }
@@ -2235,10 +2229,14 @@ export function parser_write(p, chunk) {
         }
 
         /*
-        No check hit
+        No check hit. A character that opens nothing is shown at once, not with the next one
         */
         p.text += p.pending
         p.pending = char
+        if (TABLE !== p.token && TABLE_ROW !== p.token && !HELD.test(char)) {
+            p.text += char
+            p.pending = ""
+        }
     }
 
     add_text(p)
