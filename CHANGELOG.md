@@ -4,6 +4,13 @@
 [thetarnav/streaming-markdown](https://github.com/thetarnav/streaming-markdown) (`streaming-markdown` on npm),
 by Damian Tarnawski. Versions up to 0.2.15 are the original's.
 
+## 0.4.2
+
+A reply that pauses shows its last letter: `Hello` was drawn `Hell` until the next character came.
+
+- The parser still holds a character that may open or close something with the next one (a space, `*`, `[`, `!`…).
+  Any other is given to the renderer with the chunk it came in.
+
 ## 0.4.1
 
 A link in brackets is a link again: `[[1](url)]`, as models write their sources, lost its address.
