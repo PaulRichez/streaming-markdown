@@ -4,7 +4,7 @@ import * as smd from "./smd.js"
 import * as min from "./smd_min_entry.js"
 
 import {test_single_write, test_chunked_write, test_steps, test_time, test_every_write,
-    test_default_renderer, BR} from "./smd_test_setup.js"
+    test_default_renderer, Fake_Element, Fake_Text, BR} from "./smd_test_setup.js"
 
 for (let level = 1; level <= 6; level += 1) {
 
@@ -3199,6 +3199,11 @@ test_default_renderer("Unclosed marks go back to text",
     "<p>2**31 puis <strong>gras</strong>, `a, t[0]</p>")
 test_default_renderer("Unclosed bracket around bold", "[a **b** c", "<p>[a <strong>b</strong> c</p>")
 
+{
+    let deep = unclosed(Italic_Ast, "*", "a " + "*a ".repeat(5) + "b")
+    for (let i = 1; i < 20; i += 1) deep = unclosed(Italic_Ast, "*", "a ", deep)
+    test_single_write("Unclosed: marks nested too deep are text", "*a ".repeat(25) + "b", [node(Paragraph, deep)])
+}
 for (const mark of ["*", "_", "~", "*a ", "**a ", "_a ", "~~a ", "a*", "[", "[a", "[a]"]) {
     test_time("Unclosed: 20 000 characters of " + JSON.stringify(mark), mark.repeat(20_000 / mark.length), 100)
 }
@@ -3540,4 +3545,53 @@ t.test("The minified entry exports what smd.js does for a renderer", () => {
         ...numbers.map(([name]) => name),
         "Attr", "Token", "default_renderer", "parser", "parser_end", "parser_write",
     ].sort())
+})
+
+/*
+ A bracket ends its link whatever is open in it, and Windows line ends
+*/
+
+/** @type {[string, *[]][]} */
+const BRACKET_CASES = [
+    ["Edit [_app.tsx](a) and [_doc.tsx](b).",
+        [para("Edit ", link("a", unclosed(Italic_Und, "_", "app.tsx")), " and ", link("b", unclosed(Italic_Und, "_", "doc.tsx")), ".")]],
+    ["[*.css](a), [*.js](b)", [para(link("a", unclosed(Italic_Ast, "*", ".css")), ", ", link("b", unclosed(Italic_Ast, "*", ".js")))]],
+    ["[2**31](u) [**kw [a] b](u)", [para(link("u", "2", unclosed(Strong_Ast, "**", "31")), " ", link("u", unclosed(Strong_Ast, "**", "kw [a] b")))]],
+    ["![_fig 1](u) [![*x](i)](u)", [para(image("u", unclosed(Italic_Und, "_", "fig 1")), " ", link("u", image("i", unclosed(Italic_Ast, "*", "x"))))]],
+    ["t[*i] puis [a](u)", [para("t", unclosed(Link, "[", unclosed(Italic_Ast, "*", "i"), "]"), " puis ", link("u", "a"))]],
+    ["*[a](u)* [*b*](u)", [para(node(Italic_Ast, link("u", "a")), " ", link("u", node(Italic_Ast, "b")))]],
+    ["```js\r\nx\r\n\r\ny\r\n```\r\nb\r\n\r\nc\r\nd", [{...fence("x\n\ny"), attrs: {[smd.Attr.Lang]: "js"}}, para("b"), para("c", BR, "d")]],
+    ["## a ##\r\n- b\r\n  - c\r\n\r\n|d|\r\n|-:|\r\n", [h2("a "), ul(li("b", ul(li("c")))), aligned("right", [["d"]])]],
+]
+for (const [md, expected] of BRACKET_CASES) {
+    test_single_write("Bracket or CRLF: " + JSON.stringify(md), md, expected)
+    test_chunked_write("Bracket or CRLF: " + JSON.stringify(md), md, expected)
+}
+
+t.test("Empty cells added to short rows are bounded over the whole input", () => {
+    let cells = 0
+    const nothing = () => {}
+    const parser = smd.parser({data: null, end_token: nothing, add_text: nothing, set_attr: nothing,
+        add_token: (_, type) => { cells += Number(type === smd.Token.Table_Cell) }})
+    const one = "|".repeat(65) + "\n" + "|\n".repeat(66) + "\n"
+    smd.parser_write(parser, one.repeat(400))
+    smd.parser_end(parser)
+    assert.ok(cells < 400 * 65 + 400 * 66 + 5000, "wrote " + cells + " cells")
+})
+
+t.test("The default renderer never counts a row's cells, nor walks a block, again for each token", () => {
+    /** @type {*} */ const global = globalThis
+    let walks = 0
+    class Counted extends Fake_Element {
+        get children() { walks += 1; return super.children }
+    }
+    global.document = {
+        /** @param {string} tag */  createElement : (tag)  => new Counted(tag),
+        /** @param {string} text */ createTextNode: (text) => new Fake_Text(text),
+    }
+    const parser = smd.parser(smd.default_renderer(/** @type {*} */(new Counted("div"))))
+    smd.parser_write(parser, "|a|\n|:-|\n" + "|".repeat(1000) + "\n\n" + "[a] ".repeat(1000))
+    smd.parser_end(parser)
+    delete global.document
+    assert.ok(walks < 50, walks + " walks")
 })

@@ -445,7 +445,13 @@ export function test_every_write(title, markdown, make, check, options) {
 /*
  A DOM small enough for default_renderer: elements, text nodes, and the HTML they make.
 */
-class Fake_Text {
+/** @param {Fake_Element | Fake_Text} node */
+function remove_child(node) {
+    const nodes = node.parentElement?.childNodes
+    if (nodes) nodes.splice(nodes.indexOf(node), 1)
+    node.parentElement = null
+}
+export class Fake_Text {
     /** @param {string} text */
     constructor(text) {
         this.text = text
@@ -453,9 +459,12 @@ class Fake_Text {
         this.parentElement = null
     }
     get textContent() { return this.text }
+    get data()        { return this.text }
+    get nodeType()    { return 3 }
+    remove() { remove_child(this) }
     get outerHTML()   { return this.text }
 }
-class Fake_Element {
+export class Fake_Element {
     /** @param {string} tag */
     constructor(tag) {
         this.tagName = tag.toUpperCase()
@@ -467,6 +476,11 @@ class Fake_Element {
         this.attrs = ""
         this.type = ""
         this.disabled = false
+    }
+    get nodeType() { return 1 }
+    get previousSibling() {
+        const nodes = this.parentElement?.childNodes ?? []
+        return nodes[nodes.indexOf(this) - 1] ?? null
     }
     get children() {
         return this.childNodes.filter(node => node instanceof Fake_Element)
@@ -486,23 +500,11 @@ class Fake_Element {
         const parent = /** @type {Fake_Element} */(this.parentElement)
         const added = nodes.map(node => typeof node === "string" ? new Fake_Text(node) : node)
         for (const node of added) {
-            const from = node.parentElement
-            if (from) from.childNodes.splice(from.childNodes.indexOf(node), 1)
+            remove_child(node)
             node.parentElement = parent
         }
         parent.childNodes.splice(parent.childNodes.indexOf(this), 1, ...added)
         this.parentElement = null
-    }
-    normalize() {
-        /** @type {(Fake_Element | Fake_Text)[]} */
-        const merged = []
-        for (const node of this.childNodes) {
-            const last = merged[merged.length - 1]
-            if (node instanceof Fake_Text && last instanceof Fake_Text) last.text += node.text
-            else merged.push(node)
-            if (node instanceof Fake_Element) node.normalize()
-        }
-        this.childNodes = merged
     }
     /** @returns {string} */
     get textContent() { return this.childNodes.map(node => node.textContent).join("") }

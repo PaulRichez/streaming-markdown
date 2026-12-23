@@ -215,7 +215,7 @@ export const heading_to_level = (token) => {
  * @property {number      } table_state
  * @property {number      } table_columns   - Cells of the table's first row
  * @property {number      } table_cells     - Cells of the row being read
- * @property {number      } table_filled    - Empty cells added to the table's short rows
+ * @property {number      } table_filled    - Empty cells added to short rows, in all the tables
  * @property {string      } code_open       - What opened the Code_Inline: its backticks, and the space dropped after them
  * @property {number      } strong_em       - Index of a Strong that *** opened with an Italic in it, 0 if none
  * @property {number      } link_depth      - Brackets opened inside a Link or Image's text, or parentheses in an address, not yet closed
@@ -259,11 +259,12 @@ const HTML_BLOCK_TAGS = [
 
 const TOKEN_ARRAY_CAP = 256
 
-/* Past this depth a mark that would open is text: each one left open nests in the last one.
-   So is the marker of a list or a quote. */
-const DEPTH_MAX = 100
+/* Past these depths the marker of a list or a quote is text, and so is a mark that would open:
+   each one left open nests in the last one, and a renderer unwraps them one by one. */
+const DEPTH_MAX        = 100
+const INLINE_DEPTH_MAX = 20
 
-/* Empty cells a table's short rows are given, all together: a wide first row over many empty
+/* Empty cells the short rows of all the tables are given together: wide first rows over many empty
    ones would make millions. */
 const TABLE_FILL_MAX = 4096
 
@@ -378,7 +379,6 @@ export function parser_end(p) {
  * @returns {void  } */
 function add_text(p) {
     if (p.text.length === 0) return
-    console.assert(p.len > 0, "Never adding text to root")
     p.renderer.add_text(p.renderer.data, p.text)
     p.last_char = text_end(p)
     p.text = ""
@@ -429,7 +429,6 @@ function push_text(p, text) {
  * @param   {Parser} p
  * @returns {void  } */
 function end_token(p) {
-    console.assert(p.len > 0, "No nodes to end")
     p.last_char = ""
     p.len -= 1
     p.token = /** @type {Token} */ (p.tokens[p.len])
@@ -925,7 +924,7 @@ function end_raw_url(p, text, prefix) {
  * @param   {string} char
  * @returns {void  } */
 function url_flush(p, char) {
-    const held  = p.pending.slice(1)
+    const held  = p.pending.slice(1) // after the ]
     const rerun = p.url_rerun
     p.pending = ""
     p.text   += ']'
@@ -948,6 +947,7 @@ function url_end(p) {
     p.link_depth = 0
 }
 
+const URL_STARTS  = ["http://", "https://", "www."]
 const AUTOLINK    = /^[a-z][a-z0-9+.-]+:[^\s<>]*$/i
 const EMAIL       = /^[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(\.[\w-]+)+$/
 /* The longest <address> held back before it is given up as text */
@@ -975,7 +975,7 @@ function read_marks(p, char) {
     const word   = WORD.test(prev)
     const opens  = !SPACE.test(char) &&
                    !(word && ('_' === symbol || PUNCTUATION.test(char))) &&
-                   p.len < DEPTH_MAX
+                   p.len - block_idx(p) < INLINE_DEPTH_MAX
 
     let left = p.pending.length
     p.pending = ""
@@ -1029,6 +1029,7 @@ function read_marks(p, char) {
  * @returns {void  } */
 export function parser_write(p, chunk) {
     for (const char of chunk) {
+        if ('\r' === char) continue // \r\n
 
         /*
          The start of a line of a code block, up to the code: the > and the indentation of what
@@ -1298,8 +1299,7 @@ export function parser_write(p, chunk) {
                 end_tokens_to_line(p)
                 add_token(p, TABLE)
                 add_token(p, TABLE_ROW)
-                p.table_cells  = 0
-                p.table_filled = 0
+                p.table_cells = 0
 
                 clear_root_pending(p)
                 parser_write(p, char)
@@ -1558,30 +1558,20 @@ export function parser_write(p, chunk) {
         }
         /* Checkboxes */
         case MAYBE_TASK:
-            switch (p.pending.length) {
-            case 0:
-                if ('[' !== char) break // fail
+            /* [ ] | [x] | [X], then a space */
+            if (["[", " xX", "]", " "][p.pending.length].includes(char)) {
                 p.pending = pending_with_char
-                continue
-            case 1:
-                if (' ' !== char && 'x' !== char && 'X' !== char) break // fail
-                p.pending = pending_with_char
-                continue
-            case 2:
-                if (']' !== char) break // fail
-                p.pending = pending_with_char
-                continue
-            case 3:
-                if (' ' !== char) break // fail
+                if (p.pending.length < 4) continue
+
                 p.renderer.add_token(p.renderer.data, CHECKBOX)
                 if (' ' !== p.pending[1]) {
                     p.renderer.set_attr(p.renderer.data, CHECKED, "")
                 }
                 p.renderer.end_token(p.renderer.data)
+                p.token = p.tokens[p.len]
                 p.pending = " "
                 continue
             }
-
             p.token = p.tokens[p.len]
             p.pending = ""
             parser_write(p, pending_with_char)
@@ -1819,26 +1809,16 @@ export function parser_write(p, chunk) {
         }
         /* Raw URLs */
         case MAYBE_URL:
-            if ("http://"  === p.pending ||
-                "https://" === p.pending ||
-                "www."     === p.pending
-            ) {
-                /* https://e — nothing is written before the address has begun */
-                if (is_alnum(char.charCodeAt(0))) {
-                    add_text(p)
-                    add_token(p, RAW_URL)
-                    p.link_depth = 0
-                    p.url_tail   = ""
-                    p.pending    = pending_with_char
-                    p.text       = pending_with_char
-                    continue
-                }
+            /* https://e — nothing is written before the address has begun */
+            if (URL_STARTS.includes(p.pending) && is_alnum(char.charCodeAt(0))) {
+                add_text(p)
+                add_token(p, RAW_URL)
+                p.link_depth = 0
+                p.pending    = pending_with_char
+                p.text       = pending_with_char
+                continue
             }
-            else
-            if ("http://" [p.pending.length] === char && "http://" .startsWith(p.pending) ||
-                "https://"[p.pending.length] === char && "https://".startsWith(p.pending) ||
-                "www."    [p.pending.length] === char && "www."    .startsWith(p.pending)
-            ) {
+            if (URL_STARTS.some(url => url.startsWith(pending_with_char))) {
                 p.pending = pending_with_char
                 continue
             }
@@ -1847,36 +1827,7 @@ export function parser_write(p, chunk) {
             continue
         case LINK:
         case IMAGE:
-            if ("]" === p.pending && p.link_depth > 0) {
-                /*
-                [a [b] c](url)
-                     ^ closes a bracket the text opened: text, not the end of the text
-                */
-                p.link_depth -= 1
-                break
-            }
-            if ("]" === p.pending) {
-                /*
-                [Link](url)
-                     ^
-                */
-                if ('(' === char && !p.url_rerun) {
-                    add_text(p)
-                    p.pending    = pending_with_char
-                    p.link_depth = 0
-                    p.url        = ""
-                    p.url_in     = ""
-                    p.last_char  = ""
-                } else {
-                    p.text += ']'
-                    add_text(p)
-                    end_open_token(p)
-                    p.pending = ""
-                    parser_write(p, char)
-                }
-                continue
-            }
-            if (']' === p.pending[0]) {
+            if (p.pending.startsWith("](")) {
                 /*
                 [Link](url "title")
                          ^
@@ -2183,25 +2134,48 @@ export function parser_write(p, chunk) {
             break
         /* [Image](url) */
         case '[':
-            if (']' !== char &&
-                p.token !== EQUATION_BLOCK &&
-                p.token !== EQUATION_INLINE &&
-                !is_inside(p, LINK) &&
-                !is_inside(p, IMAGE)
-            ) {
+            if (p.token === EQUATION_BLOCK ||
+                p.token === EQUATION_INLINE)
+                break
+            /* [a [b] c](url)
+                  ^ a bracket inside the text: counted, so its `]` does not end the text
+            */
+            if (is_inside(p, LINK) || is_inside(p, IMAGE)) {
+                p.link_depth += 1
+                break
+            }
+            if (']' !== char) {
                 add_text(p)
                 add_token(p, LINK)
                 p.link_depth = 0
                 p.pending = char
                 continue
             }
-            /* [a [b] c](url)
-                  ^ a bracket inside the text: counted, so its `]` does not end the text
-            */
-            if (p.token === LINK || p.token === IMAGE) {
-                p.link_depth += 1
-            }
             break
+        /* [a [b] *c](url)
+                 ^        ^ the first closes a bracket the text opened, the second ends the text,
+                            whatever is open in it
+        */
+        case ']': {
+            let idx = p.len
+            while (is_inline(p.tokens[idx]) && LINK !== p.tokens[idx] && IMAGE !== p.tokens[idx]) idx -= 1
+            if (!is_inline(p.tokens[idx])) break
+            if (p.link_depth > 0) {
+                p.link_depth -= 1
+                break
+            }
+            add_text(p)
+            end_tokens_to_len(p, idx)
+            if ('(' === char && !p.url_rerun) {
+                p.pending   = pending_with_char
+                p.url       = ""
+                p.url_in    = ""
+                p.last_char = ""
+            } else {
+                url_flush(p, char)
+            }
+            continue
+        }
         /* ![Image](url) */
         case '!':
             if ('[' === char && !is_inside(p, IMAGE)) {
@@ -2300,6 +2274,7 @@ export function parser_write(p, chunk) {
  * @property {HTMLElement[]} nodes
  * @property {number       } index
  * @property {string[]     } align - Of the table being written, by column: see {@link ALIGN}
+ * @property {number       } cell  - Cells written in its last row
  *
  * @typedef {Renderer          <Default_Renderer_Data>} Default_Renderer
  * @typedef {Renderer_Add_Token<Default_Renderer_Data>} Default_Renderer_Add_Token
@@ -2321,6 +2296,7 @@ export function default_renderer(root) {
             nodes: /**@type {*}*/([root,,,,,]),
             index: 0,
             align: [],
+            cell : 0,
         },
     }
 }
@@ -2382,10 +2358,11 @@ export function default_add_token(data, type) {
             parent = parent.children[1]
         }
         slot = document.createElement("tr")
+        data.cell = 0
         break
     case TABLE_CELL:
         slot = document.createElement(parent.parentElement?.tagName === "THEAD" ? "th" : "td")
-        const align = data.align[parent.children.length]
+        const align = data.align[data.cell++]
         if (align) slot.setAttribute("align", align)
         break
     case EQUATION_BLOCK:  slot = document.createElement("equation-block"); break
@@ -2409,11 +2386,17 @@ export function default_add_text(data, text) {
 export function default_set_attr(data, type, value) {
     const node = data.nodes[data.index]
     if (UNCLOSED === type) {
-        const parent = /** @type {Element} */(node.parentElement)
         /* A display block that was not maths: $$ as written, \[ as the escaped bracket it was, [ */
-        if ("EQUATION-BLOCK" === node.tagName) node.replaceWith(("\\[" === value ? "[" : value) + "\n" + node.textContent)
-        else node.replaceWith(value, ...node.childNodes)
-        parent.normalize()
+        if ("EQUATION-BLOCK" === node.tagName) value = ("\\[" === value ? "[" : value) + "\n"
+        /* The text before goes in the same node: a browser looks through all those beside an
+           element it removes. Not a long one, which would be copied each time. */
+        for (;;) {
+            const prev = /** @type {Text | null} */(node.previousSibling)
+            if (3 !== prev?.nodeType || prev.data.length > 1000) break
+            value = prev.data + value
+            prev.remove()
+        }
+        node.replaceWith(value, ...node.childNodes)
         return
     }
     if (ALIGN === type) {
