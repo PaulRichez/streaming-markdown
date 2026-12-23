@@ -319,6 +319,7 @@ for (let l = 1; l <= 2; l += 1) {
             type    : smd.Token.Paragraph,
             children: [{
                 type    : smd.Token.Code_Inline,
+                attrs   : {[smd.Attr.Unclosed]: c},
                 children: ["a"]
             }],
         }, {
@@ -339,6 +340,7 @@ for (let l = 1; l <= 2; l += 1) {
                 type    : smd.Token.List_Item,
                 children: [{
                     type    : smd.Token.Code_Inline,
+                    attrs   : {[smd.Attr.Unclosed]: c},
                     children: ["a"]
                 }],
             }, {
@@ -570,10 +572,12 @@ for (const {c, italic, strong} of [{
     italic: smd.Token.Italic_Und,
     strong: smd.Token.Strong_Und,
 }]) {
-    const case_1 = ""+c+c+"bold"+c+"bold>em"+c+c+c+""
-    const case_2 = ""+c+c+c+"bold>em"+c+"bold"+c+c+""
-    const case_3 = ""+c+"em"+c+c+"em>bold"+c+c+c+""
-    const case_4 = ""+c+c+c+"bold>em"+c+c+"em"+c+""
+    /* an underscore inside a word is a letter */
+    const s = c === "_" ? " " : ""
+    const case_1 = ""+c+c+"bold"+s+c+"bold>em"+c+c+c+""
+    const case_2 = ""+c+c+c+"bold>em"+c+s+"bold"+c+c+""
+    const case_3 = ""+c+"em"+s+c+c+"em>bold"+c+c+c+""
+    const case_4 = ""+c+c+c+"bold>em"+c+c+s+"em"+c+""
 
     test_single_write("Italic & Bold \""+case_1+"\'",
         case_1,
@@ -581,7 +585,7 @@ for (const {c, italic, strong} of [{
             type    : smd.Token.Paragraph,
             children: [{
                 type    : strong,
-                children: ["bold", {
+                children: ["bold"+s, {
                     type    : italic,
                     children: ["bold>em"]
                 }]
@@ -599,7 +603,7 @@ for (const {c, italic, strong} of [{
                     type    : italic,
                     children: ["bold>em"]
                 },
-                "bold"]
+                s+"bold"]
             }]
         }]
     )
@@ -610,7 +614,7 @@ for (const {c, italic, strong} of [{
             type    : smd.Token.Paragraph,
             children: [{
                 type    : italic,
-                children: ["em", {
+                children: ["em"+s, {
                     type    : strong,
                     children: ["em>bold"]
                 }]
@@ -630,7 +634,7 @@ for (const {c, italic, strong} of [{
                 }]
             }, {
                 type    : italic,
-                children: ["em"]
+                children: [s+"em"]
             }]
         }]
     )
@@ -710,6 +714,7 @@ for (const {type, c} of [
             type    : smd.Token.Paragraph,
             children: [{
                 type    : type,
+                attrs   : {[smd.Attr.Unclosed]: c},
                 children: ["foo" + c]
             }]
         }]
@@ -952,6 +957,7 @@ test_single_write("Escaped link End",
         type    : smd.Token.Paragraph,
         children: [{
             type    : smd.Token.Link,
+            attrs   : {[smd.Attr.Unclosed]: "["},
             children: ["foo](url)"],
         }]
     }]
@@ -2762,7 +2768,7 @@ test_math("Math: a code fence ends a display formula",
 // smd has no ~~~ fence nor HTML block: the line is Markdown text, but the formula stops there
 test_math("Math: a ~~~ fence ends a display formula",
     "Since $$a\n~~~\ncode",
-    [math_p("Since $$a", BR, {type: smd.Token.Strike, children: ["~", BR, "code"]})])
+    [math_p("Since $$a", BR, "~~~", BR, "code")])
 test_math("Math: an HTML block ends a display formula",
     "Since $$a\n<div>x</div>",
     [math_p("Since $$a", BR, "<div>x</div>")])
@@ -2951,7 +2957,7 @@ for (const [mode, options] of /** @type {const} */ ([["on", undefined], ["off", 
     test_math("Table, maths "+mode+": inline code left open in a row ends with it",
         "| a `b\n| c |",
         [math_table({type: smd.Token.Table_Row, children: [{type: smd.Token.Table_Cell,
-            children: [" a ", math_code("b")]}]}, math_row(" c "))], options)
+            children: [" a ", {...math_code("b"), attrs: {[smd.Attr.Unclosed]: "`"}}]}]}, math_row(" c "))], options)
     test_math("Table, maths "+mode+": a line that is no row ends the table",
         "| a\nx",
         [math_table(math_row(" a")), math_p("x")], options)
@@ -3050,11 +3056,11 @@ test_time("Math: a price over 32000 lines, 625 KB",
 for (const [mode, options] of /** @type {const} */ ([["on", undefined], ["off", MATH_OFF]])) {
     test_math("Maths "+mode+": the end after a backslash in a held formula",
         "x $5 ![img \\",
-        [math_p("x $5 ", {type: smd.Token.Image, children: ["img \\"]})],
+        [math_p("x $5 ", {type: smd.Token.Image, attrs: {[smd.Attr.Unclosed]: "!["}, children: ["img \\"]})],
         options)
     test_math("Maths "+mode+": the end after a backslash after $$",
         "$$1![\\",
-        [math_p("$$1", {type: smd.Token.Image, children: ["\\"]})],
+        [math_p("$$1", {type: smd.Token.Image, attrs: {[smd.Attr.Unclosed]: "!["}, children: ["\\"]})],
         options)
     test_math("Maths "+mode+": $$ at the end",
         "costs $$",
@@ -3094,11 +3100,10 @@ for (const [mode, options] of /** @type {const} */ ([["on", undefined], ["off", 
             children: ["http://ex.com"],
         })],
         options)
-    /* A line break ends the $ before it, not the word: as in 0.3.0, the underscore is
-       inside the word and opens nothing */
-    test_math("Maths "+mode+": an underscore after a line break inside a word",
-        "snake\n_case_name and snake<br>_case_name",
-        [math_p("snake", BR, "_case_name and snake", BR, "_case_name")],
+    test_math("Maths "+mode+": an underscore after a line break opens, the ones inside a word do not",
+        "snake\n_case_name and snake<br>_case_",
+        [math_p("snake", BR, {type: smd.Token.Italic_Und, attrs: {[smd.Attr.Unclosed]: "_"},
+            children: ["case_name and snake", BR, {type: smd.Token.Italic_Und, children: ["case"]}]})],
         options)
     test_math("Maths "+mode+": an autolink after $ and a space",
         "$ http://ex.com x",
@@ -3108,4 +3113,91 @@ for (const [mode, options] of /** @type {const} */ ([["on", undefined], ["off", 
             children: ["http://ex.com"],
         }, " x")],
         options)
+}
+
+
+/*
+ A mark, a bracket or a backtick that is never closed: the renderer has the token already, so
+ set_attr(UNCLOSED, opener) says it was text, just before its end_token.
+*/
+
+/** @param {smd.Token} type @param {string} opener @param {...*} children */
+const unclosed = (type, opener, ...children) => ({type, children, attrs: {[smd.Attr.Unclosed]: opener}})
+/** @param {smd.Token} type @param {...*} children */
+const node = (type, ...children) => ({type, children})
+/** @param {string} href @param {...*} children */
+const link = (href, ...children) => ({type: smd.Token.Link, children, attrs: {[smd.Attr.Href]: href}})
+const {Paragraph, Italic_Ast, Italic_Und, Strong_Ast, Strong_Und, Strike, Code_Inline, Link} = smd.Token
+
+/** @type {[string, string, *[]][]} */
+const UNCLOSED_CASES = [
+    ["an underscore before a word", "La méthode _onItsCall appelle.",
+        ["La méthode ", unclosed(Italic_Und, "_", "onItsCall appelle.")]],
+    ["a power, then real bold", "dépasse 2**31 ms, puis **gras** fin.",
+        ["dépasse 2", unclosed(Strong_Ast, "**", "31 ms, puis ", node(Strong_Ast, "gras"), " fin.")]],
+    ["two globs, then real bold", "les *.test.ts et *.spec.ts sont **lus**.",
+        ["les ", unclosed(Italic_Ast, "*", ".test.ts et ",
+            unclosed(Italic_Ast, "*", ".spec.ts sont ", node(Strong_Ast, "lus"), "."))]],
+    ["Python's arguments", "def f(*args, **kwargs) accepte",
+        ["def f(", unclosed(Italic_Ast, "*", "args, ", unclosed(Strong_Ast, "**", "kwargs) accepte"))]],
+    ["an underscore inside a word closes nothing", "_snake_case_ ok",
+        [node(Italic_Und, "snake_case"), " ok"]],
+    ["two underscores inside a word close nothing", "__snake__case__ ok",
+        [node(Strong_Und, "snake__case"), " ok"]],
+    ["a star between spaces is text", "**gras 2 * 3**", [node(Strong_Ast, "gras 2 * 3")]],
+    ["two stars between spaces are text", "*a 2 ** 3 b*", [node(Italic_Ast, "a 2 ** 3 b")]],
+    ["a star after a word and before punctuation is text", "STEP_*, ACTIVITY_* et *vrai*",
+        ["STEP_*, ACTIVITY_* et ", node(Italic_Ast, "vrai")]],
+    ["bold inside a word", "mot**collé**mot", ["mot", node(Strong_Ast, "collé"), "mot"]],
+    ["bold closed against punctuation", "**Attention :**texte",
+        [node(Strong_Ast, "Attention :"), "texte"]],
+    ["a mark closes over one left open inside it", "**gras *pas fini** suite",
+        [node(Strong_Ast, "gras ", unclosed(Italic_Ast, "*", "pas fini")), " suite"]],
+    ["one star closes nothing in bold", "**Prix* : 5**", [node(Strong_Ast, "Prix* : 5")]],
+    ["a run too many of stars is text", "Mot de passe : ***** fin", ["Mot de passe : ***** fin"]],
+    ["two unclosed strikes", "a ~~b ~~c", ["a ", unclosed(Strike, "~~", "b ", unclosed(Strike, "~~", "c"))]],
+    ["one tilde is text", "~x~ environ ~5 min", ["~x~ environ ~5 min"]],
+    ["brackets that are no link", "tableau[0] puis [INST]",
+        ["tableau", unclosed(Link, "[", "0]"), " puis ", unclosed(Link, "[", "INST]")]],
+    ["a bracket never closed", "Texte [avec *crochet*",
+        ["Texte ", unclosed(Link, "[", "avec ", node(Italic_Ast, "crochet"))]],
+    ["a backtick alone, and the space after it", "Un accent grave ` seul.",
+        ["Un accent grave ", unclosed(Code_Inline, "` ", "seul.")]],
+    ["two backticks never closed", "Un ``code", ["Un ", unclosed(Code_Inline, "``", "code")]],
+    ["bold the reply ends in", "Voici un **gras pas fini",
+        ["Voici un ", unclosed(Strong_Ast, "**", "gras pas fini")]],
+    ["bold in bold the reply ends in", "**a ***b",
+        [unclosed(Strong_Ast, "**", "a ", unclosed(Strong_Ast, "**", unclosed(Italic_Ast, "*", "b")))]],
+]
+for (const [title, md, children] of UNCLOSED_CASES) {
+    const expected = [node(Paragraph, ...children)]
+    test_single_write("Unclosed: " + title, md, expected)
+    test_chunked_write("Unclosed: " + title, md, expected)
+}
+
+test_single_write("Unclosed: each block ends its own marks",
+    "# *a\n**b\n\n- *c\n- d\n\n> _e",
+    [
+        node(smd.Token.Heading_1, unclosed(Italic_Ast, "*", "a")),
+        node(Paragraph, unclosed(Strong_Ast, "**", "b")),
+        node(smd.Token.List_Unordered,
+            node(smd.Token.List_Item, unclosed(Italic_Ast, "*", "c")),
+            node(smd.Token.List_Item, "d")),
+        node(smd.Token.Blockquote, node(Paragraph, unclosed(Italic_Und, "_", "e"))),
+    ]
+)
+
+test_steps("Unclosed: said when the reply ends, not before", [
+    ["Voici un **gras pas", [node(Paragraph, "Voici un ", node(Strong_Ast, "gras pa"))]],
+    [" fini",               [node(Paragraph, "Voici un ", node(Strong_Ast, "gras pas fin"))]],
+    [null,                  [node(Paragraph, "Voici un ", unclosed(Strong_Ast, "**", "gras pas fini"))]],
+])
+
+test_default_renderer("Unclosed marks go back to text",
+    "2**31 puis **gras**, `a, t[0]",
+    "<p>2**31 puis <strong>gras</strong>, `a, t[0]</p>")
+test_default_renderer("Unclosed bracket around bold", "[a **b** c", "<p>[a <strong>b</strong> c</p>")
+
+for (const mark of ["*", "_", "~", "*a ", "**a ", "_a ", "~~a ", "a*", "[", "[a", "[a]"]) {
+    test_time("Unclosed: 20 000 characters of " + JSON.stringify(mark), mark.repeat(20_000 / mark.length), 100)
 }

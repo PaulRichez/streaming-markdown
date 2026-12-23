@@ -481,11 +481,28 @@ class Fake_Element {
     setAttribute(name, value) {
         this.attrs += " " + name + "=\"" + value + "\""
     }
-    /** @param {Fake_Element | Fake_Text} node */
-    replaceWith(node) {
+    /** @param {...(Fake_Element | Fake_Text | string)} nodes */
+    replaceWith(...nodes) {
         const parent = /** @type {Fake_Element} */(this.parentElement)
-        parent.childNodes[parent.childNodes.indexOf(this)] = node
-        node.parentElement = parent
+        const added = nodes.map(node => typeof node === "string" ? new Fake_Text(node) : node)
+        for (const node of added) {
+            const from = node.parentElement
+            if (from) from.childNodes.splice(from.childNodes.indexOf(node), 1)
+            node.parentElement = parent
+        }
+        parent.childNodes.splice(parent.childNodes.indexOf(this), 1, ...added)
+        this.parentElement = null
+    }
+    normalize() {
+        /** @type {(Fake_Element | Fake_Text)[]} */
+        const merged = []
+        for (const node of this.childNodes) {
+            const last = merged[merged.length - 1]
+            if (node instanceof Fake_Text && last instanceof Fake_Text) last.text += node.text
+            else merged.push(node)
+            if (node instanceof Fake_Element) node.normalize()
+        }
+        this.childNodes = merged
     }
     /** @returns {string} */
     get textContent() { return this.childNodes.map(node => node.textContent).join("") }

@@ -124,9 +124,11 @@ export const
     LANG     = 4,
     CHECKED  = 8,
     START    = 16,
-    /* On an Equation_Block, just before its end_token: the block ended without its closer, at
-       a blank line or a line that opens a block, so it was not maths (Pandoc). The value is
-       its opener, "$$" or "\\[". The default renderer turns the block back into text. */
+    /* Just before a token's end_token: its closer never came, so it was text. The value is what
+       was written to open it: "*" "_" "**" "__" "~~" "[" "![", or a code span's backticks and
+       the space dropped after them. The default renderer puts the opener and the token's
+       children in its place. On an Equation_Block ("$$" or "\\["), the block ended at a blank
+       line or at a line that opens a block, so it was not maths (Pandoc). */
     UNCLOSED = 32
 
 /** @enum {(typeof Attr)[keyof typeof Attr]} */
@@ -200,8 +202,10 @@ export const heading_to_level = (token) => {
  * @property {string      } hr_char         - For horizontal rule parsing
  * @property {number      } hr_chars        - For horizontal rule parsing
  * @property {number      } table_state
+ * @property {string      } code_open       - What opened the Code_Inline: its backticks, and the space dropped after them
+ * @property {number      } strong_em       - Index of a Strong that *** opened with an Italic in it, 0 if none
  * @property {number      } link_depth      - Brackets opened inside a Link or Image's text, not yet closed
- * @property {string      } last_char       - Last character of the text already flushed, "" after a token boundary
+ * @property {string      } last_char       - Last character of the text already flushed but for underscores, "" after a token boundary
  * @property {boolean     } math            - Maths is recognised, see {@link Parser_Options}
  * @property {string      } eq_open         - Opener of the formula held back, or of the display block being written: "$", "\\(", "$$", "\\[" or ""
  * @property {string      } eq_text         - TeX of a formula held back until its closer is confirmed
@@ -235,7 +239,10 @@ const HTML_BLOCK_TAGS = [
  *                             no Equation token is written and nothing is held back.
  */
 
-const TOKEN_ARRAY_CAP = 24
+const TOKEN_ARRAY_CAP = 256
+
+/* Past this depth a mark that would open is text: each one left open nests in the last one. */
+const INLINE_DEPTH_MAX = 100
 
 /**
  * Makes a new Parser object.
@@ -261,6 +268,8 @@ export function parser(renderer, options) {
         indent     : "",
         indent_len : 0,
         table_state: 0,
+        code_open  : "",
+        strong_em  : 0,
         link_depth : 0,
         last_char  : "",
         math       : options?.math !== false,
@@ -277,7 +286,8 @@ export function parser(renderer, options) {
 }
 
 /**
- * Finish rendering the markdown - flushes any remaining text.
+ * Finish rendering the markdown - flushes any remaining text, and ends what is still open in it
+ * with {@link UNCLOSED}.
  * @param   {Parser} p
  * @returns {void  } */
 export function parser_end(p) {
@@ -319,7 +329,9 @@ export function parser_end(p) {
     }
     if (p.pending.length > 0) {
         parser_write(p, "\n")
+        if (LINE_BREAK === p.token) p.token = p.tokens[p.len]
     }
+    while (is_inline(p.token)) end_open_token(p)
 }
 
 /**
@@ -329,16 +341,26 @@ function add_text(p) {
     if (p.text.length === 0) return
     console.assert(p.len > 0, "Never adding text to root")
     p.renderer.add_text(p.renderer.data, p.text)
-    p.last_char = p.text.slice(-1)
+    p.last_char = text_end(p)
     p.text = ""
 }
 
 /**
  * The character the text ends on, flushed or not: a word goes on across a chunk boundary.
+ * Underscores do not count: the star of `STEP_*` comes after a word.
  * @param   {Parser} p
  * @returns {string} */
 function text_end(p) {
-    return p.text.length > 0 ? p.text.slice(-1) : p.last_char
+    let i = p.text.length-1
+    while (i >= 0 && '_' === p.text[i]) i -= 1
+    return i >= 0 ? p.text[i] : p.last_char
+}
+
+/**
+ * @param   {number } token
+ * @returns {boolean} the token is ended by a closer in the text, which may never come */
+function is_inline(token) {
+    return token >= CODE_INLINE && token <= LINK || IMAGE === token
 }
 
 /**
@@ -373,6 +395,26 @@ function end_token(p) {
     p.len -= 1
     p.token = /** @type {Token} */ (p.tokens[p.len])
     p.renderer.end_token(p.renderer.data)
+}
+
+/**
+ * End the last token because what holds it ends. One still waiting for its closer was text.
+ * @param   {Parser} p
+ * @returns {void  } */
+function end_open_token(p) {
+    let open = ""
+    switch (p.tokens[p.len]) {
+    case ITALIC_AST:  open = "*"        ;break
+    case ITALIC_UND:  open = "_"        ;break
+    case STRONG_AST:  open = "**"       ;break
+    case STRONG_UND:  open = "__"       ;break
+    case STRIKE:      open = "~~"       ;break
+    case LINK:        open = "["        ;break
+    case IMAGE:       open = "!["       ;break
+    case CODE_INLINE: open = p.code_open;break
+    }
+    if ("" !== open) p.renderer.set_attr(p.renderer.data, UNCLOSED, open)
+    end_token(p)
 }
 
 /**
@@ -599,7 +641,7 @@ function end_tokens_to_len(p, len) {
     p.fence_start = 0
 
     while (p.len > len) {
-        end_token(p)
+        end_open_token(p)
     }
 }
 
@@ -625,7 +667,7 @@ function end_tokens_to_indent(p, indent) {
         }
     }
 
-    while (p.len > idx) {end_token(p)}
+    while (p.len > idx) {end_open_token(p)}
     
     return indent
 }
@@ -729,6 +771,75 @@ function is_alnum(charcode) {
     return is_digit(charcode)                 || // 0-9
            (charcode >= 65 && charcode <= 90) || // A-Z
            (charcode >= 97 && charcode <= 122)   // a-z
+}
+
+const SPACE       = /\s/
+const WORD        = /[\p{L}\p{N}]/u
+const PUNCTUATION = /[!-/:-@[-`{-~]/ // ASCII only: **「x」** opens after a letter
+
+/**
+ * A run of `*`, `_` or `~` has ended: end or add the emphasis it stands for, or write it as text.
+ * The run is in `p.pending`; more than three marks are text.
+ *
+ * A mark after a space never closes, and one before a space never opens. Between two others it
+ * closes what it can, else it opens; but `_` does neither inside a word, and no mark opens
+ * between a word and punctuation (`STEP_*, ACTIVITY_*`). A closer ends what was left open inside.
+ * @param   {Parser} p
+ * @param   {string} char - The character after the run
+ * @returns {void  } */
+function read_marks(p, char) {
+    const symbol = p.pending[0]
+    const strong = '*' === symbol ? STRONG_AST : '_' === symbol ? STRONG_UND : STRIKE
+    const italic = '*' === symbol ? ITALIC_AST : '_' === symbol ? ITALIC_UND : 0
+    const prev   = text_end(p)
+    const word   = WORD.test(prev)
+    const opens  = !SPACE.test(char) &&
+                   !(word && ('_' === symbol || PUNCTUATION.test(char))) &&
+                   p.len < INLINE_DEPTH_MAX
+
+    let left = p.pending.length
+    p.pending = ""
+
+    if (left < 4 && !SPACE.test(prev) && !('_' === symbol && WORD.test(char))) {
+        while (left > 0) {
+            let idx = p.len
+            /* the innermost emphasis this many marks close: ** closes a strong first */
+            while (is_inline(p.tokens[idx]) && !(
+                left > 1 && strong === p.tokens[idx] ||
+                left % 2 && italic === p.tokens[idx]
+            )) idx -= 1
+            if (!is_inline(p.tokens[idx])) {
+                /* *a *b** */
+                if (2 !== left || opens || 0 === italic) break
+                idx = p.len
+                while (is_inline(p.tokens[idx]) && italic !== p.tokens[idx]) idx -= 1
+                if (!is_inline(p.tokens[idx])) break
+            }
+            add_text(p)
+            left -= strong === p.tokens[idx] ? 2 : 1
+            /* ***bold>em** em* — the em *** opened goes on after the bold */
+            const goes_on = strong === p.tokens[idx] && idx === p.strong_em && italic === p.tokens[idx+1]
+            if (goes_on) {
+                end_tokens_to_len(p, idx+1)
+                end_token(p)
+            }
+            end_tokens_to_len(p, idx)
+            end_token(p)
+            if (goes_on) add_token(p, /** @type {Token} */(italic))
+            p.strong_em = 0
+        }
+    }
+
+    if (left > 0) {
+        if (opens && left < 4 && (0 !== italic || 2 === left)) {
+            add_text(p)
+            if (left > 1) add_token(p, strong)
+            p.strong_em = 3 === left ? p.len : 0
+            if (left % 2) add_token(p, /** @type {Token} */(italic))
+        } else {
+            p.text += symbol.repeat(left)
+        }
+    }
 }
 
 /**
@@ -1013,9 +1124,7 @@ export function parser_write(p, chunk) {
                 p.token = p.tokens[p.len]
                 p.renderer.add_token(p.renderer.data, LINE_BREAK)
                 p.renderer.end_token(p.renderer.data)
-                /* x$\nhttp:// — a line break ends the $ before it (no autolink right after
-                   a $), not the word: snake\n_case_name is text, as in 0.3.0 */
-                if ('$' === p.last_char) p.last_char = ""
+                p.last_char = '\n'
             }
             /* Code Block */
             else if (p.indent_len >= 4) {
@@ -1302,98 +1411,6 @@ export function parser_write(p, chunk) {
             p.pending = ""
             parser_write(p, pending_with_char)
             continue
-        case STRONG_AST:
-        case STRONG_UND: {
-            /** @type {string} */ let symbol = '*'
-            /** @type {Token } */ let italic = ITALIC_AST
-            if (p.token === STRONG_UND) {
-                symbol = '_'
-                italic = ITALIC_UND
-            }
-
-            if (symbol === p.pending) {
-                add_text(p)
-                /* **Bold**
-                          ^
-                */
-                if (symbol === char) {
-                    end_token(p)
-                    p.pending = ""
-                    continue
-                }
-                /* **Bold*Bold->Em*
-                          ^
-                */
-                add_token(p, italic)
-                p.pending = char
-                continue
-            }
-
-            break
-        }
-        case ITALIC_AST:
-        case ITALIC_UND: {
-            /** @type {string} */ let symbol = '*'
-            /** @type {Token } */ let strong = STRONG_AST
-            if (p.token === ITALIC_UND) {
-                symbol = '_'
-                strong = STRONG_UND
-            }
-
-            switch (p.pending) {
-            case symbol:
-                if (symbol === char) {
-                    /* Decide between ***bold>em**em* and **bold*bold>em***
-                                                 ^                       ^
-                       With the help of the next character
-                    */
-                    if (p.tokens[p.len-1] === strong) {
-                        p.pending = pending_with_char
-                    }
-                    /* *em**bold
-                           ^
-                    */
-                    else {
-                        add_text(p)
-                        add_token(p, strong)
-                        p.pending = ""
-                    }
-                }
-                /* *em*foo
-                       ^
-                */
-                else {
-                    add_text(p)
-                    end_token(p)
-                    p.pending = char
-                }
-                continue
-            case symbol+symbol:
-                const italic = p.token
-                add_text(p)
-                end_token(p)
-                end_token(p)
-                /* ***bold>em**em* or **bold*bold>em***
-                               ^                      ^
-                */
-                if (symbol !== char) {
-                    add_token(p, italic)
-                    p.pending = char
-                } else {
-                    p.pending = ""
-                }
-                continue
-            }
-            break
-        }
-        case STRIKE:
-            if ("~~" === pending_with_char) {
-                add_text(p)
-                end_token(p)
-                p.pending = ""
-                continue
-            }
-            break
         case MAYBE_EQ_BLOCK: {
             /*
              \[?  or  $$?
@@ -1661,12 +1678,15 @@ export function parser_write(p, chunk) {
                 [Link](url)
                      ^
                 */
-                add_text(p)
                 if ('(' === char) {
+                    add_text(p)
                     p.pending = pending_with_char
                 } else {
-                    end_token(p)
-                    p.pending = char
+                    p.text += ']'
+                    add_text(p)
+                    end_open_token(p)
+                    p.pending = ""
+                    parser_write(p, char)
                 }
                 continue
             }
@@ -1683,6 +1703,12 @@ export function parser_write(p, chunk) {
                     p.renderer.set_attr(p.renderer.data, type, url)
                     end_token(p)
                     p.pending = ""
+                } else if ('\n' === char) {
+                    p.text += p.pending
+                    p.pending = ""
+                    add_text(p)
+                    end_open_token(p)
+                    parser_write(p, char)
                 } else {
                     p.pending += char
                 }
@@ -1726,7 +1752,7 @@ export function parser_write(p, chunk) {
                     p.token = p.tokens[p.len]
                     p.renderer.add_token(p.renderer.data, LINE_BREAK)
                     p.renderer.end_token(p.renderer.data)
-                    if ('$' === p.last_char) p.last_char = "" // as after a newline
+                    p.last_char = '\n'
                     p.pending = ""
                     continue
                 }
@@ -1788,7 +1814,10 @@ export function parser_write(p, chunk) {
                 parser_write(p, char)
                 continue
             }
-            switch (p.token) {
+            /* # *a — the line ends the heading, whatever is open in it */
+            let block = p.len
+            while (is_inline(p.tokens[block]) && IMAGE !== p.token) block -= 1
+            switch (p.tokens[block]) {
             case IMAGE:
             case EQUATION_BLOCK:
             case EQUATION_INLINE:
@@ -1835,98 +1864,29 @@ export function parser_write(p, chunk) {
                 p.fence_start += 1 // started at 0, and first wasn't counted
                 add_text(p)
                 add_token(p, CODE_INLINE)
-                p.text = ' ' === char || '\n' === char ? "" : char // trim leading space
+                const trimmed = ' ' === char || '\n' === char // trim leading space
+                p.code_open = p.pending + (trimmed ? char : "")
+                p.text = trimmed ? "" : char
                 p.pending = ""
             }
             continue
+        /* *em* **strong** ~~strike~~ */
         case '_':
-        case '*': {
+        case '*':
+        case '~':
             if (p.token === IMAGE ||
                 p.token === EQUATION_BLOCK ||
-                p.token === EQUATION_INLINE ||
-                p.token === STRONG_AST)
-             break
-
-            /* snake_case_name
-                    ^ an underscore inside a word is not emphasis (CommonMark: `_` does not
-                      open intraword), in a link's text as anywhere: [read_me.md](url)
-            */
-            if ('_' === p.pending[0] && /[\p{L}\p{N}]/u.test(text_end(p))) break
-
-            /** @type {Token} */ let italic = ITALIC_AST
-            /** @type {Token} */ let strong = STRONG_AST
-            const symbol = p.pending[0]
-            if ('_' === symbol) {
-                italic = ITALIC_UND
-                strong = STRONG_UND
+                p.token === EQUATION_INLINE)
+                break
+            if (char === p.pending[0]) {
+                /* more than three are text, the first ones written as they come */
+                if (p.pending.length < 4) p.pending = pending_with_char
+                else p.text += char
+                continue
             }
-
-            if (p.pending.length === 1) {
-                /* **Strong**
-                    ^
-                */
-                if (symbol === char) {
-                    p.pending = pending_with_char
-                    continue
-                }
-                /* *Em*
-                    ^
-                */
-                if (' ' !== char && '\n' !== char) {
-                    add_text(p)
-                    add_token(p, italic)
-                    p.pending = char
-                    continue
-                }
-            } else {
-                /* ***Strong->Em***
-                     ^
-                */
-                if (symbol === char) {
-                    add_text(p)
-                    add_token(p, strong)
-                    add_token(p, italic)
-                    p.pending = ""
-                    continue
-                }
-                /* **Strong**
-                     ^
-                */
-                if (' ' !== char && '\n' !== char) {
-                    add_text(p)
-                    add_token(p, strong)
-                    p.pending = char
-                    continue
-                }
-            }
-
-            break
-        }
-        case '~':
-            if (p.token !== IMAGE &&
-                p.token !== STRIKE
-            ) {
-                if ("~" === p.pending) {
-                    /* ~~Strike~~
-                        ^
-                    */
-                    if ('~' === char) {
-                        p.pending = pending_with_char
-                        continue
-                    }
-                } else {
-                    /* ~~Strike~~
-                    |    ^
-                    */
-                    if (' ' !== char && '\n' !== char) {
-                        add_text(p)
-                        add_token(p, STRIKE)
-                        p.pending = char
-                        continue
-                    }
-                }
-            }
-            break
+            read_marks(p, char)
+            parser_write(p, char)
+            continue
         /* $eq$ | $$eq$$ — without maths, $ is text */
         case '$':
             if (p.math &&
@@ -2179,10 +2139,12 @@ export function default_add_text(data, text) {
 /** @type {Default_Renderer_Set_Attr} */
 export function default_set_attr(data, type, value) {
     const node = data.nodes[data.index]
-    /* A display block that was not maths is text again, its opener first: $$ as written,
-       \[ as the escaped bracket it was, [ */
     if (UNCLOSED === type) {
-        node.replaceWith(document.createTextNode(("\\[" === value ? "[" : value) + "\n" + node.textContent))
+        const parent = /** @type {Element} */(node.parentElement)
+        /* A display block that was not maths: $$ as written, \[ as the escaped bracket it was, [ */
+        if ("EQUATION-BLOCK" === node.tagName) node.replaceWith(("\\[" === value ? "[" : value) + "\n" + node.textContent)
+        else node.replaceWith(value, ...node.childNodes)
+        parent.normalize()
         return
     }
     node.setAttribute(attr_to_html_attr(type), value)
