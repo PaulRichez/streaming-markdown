@@ -1,5 +1,7 @@
 import * as assert from "node:assert/strict"
+import * as t from "node:test"
 import * as smd from "./smd.js"
+import * as min from "./smd_min_entry.js"
 
 import {test_single_write, test_chunked_write, test_steps, test_time, test_every_write,
     test_default_renderer, BR} from "./smd_test_setup.js"
@@ -1376,7 +1378,10 @@ for (const [c, token] of /** @type {const} */([
     test_single_write(list_name + " after line break" + suffix,
         "a\n"+
         c+" b",
-        [{
+        c === "420." ? [{ // only 1 comes in the middle of a paragraph
+            type    : smd.Token.Paragraph,
+            children: ["a", BR, "420. b"]
+        }] : [{
             type    : smd.Token.Paragraph,
             children: ["a"]
         }, {
@@ -2761,10 +2766,10 @@ test_math("Math: a quote ends a display formula",
 test_math("Math: a code fence ends a display formula",
     "Since $$a\n```\ncode\n```",
     [math_p("Since $$a"), {type: smd.Token.Code_Fence, children: ["code"]}])
-// smd has no ~~~ fence nor HTML block: the line is Markdown text, but the formula stops there
 test_math("Math: a ~~~ fence ends a display formula",
     "Since $$a\n~~~\ncode",
-    [math_p("Since $$a", BR, "~~~", BR, "code")])
+    [math_p("Since $$a"), {type: smd.Token.Code_Fence, children: ["code"]}])
+// smd has no HTML block: the line is Markdown text, but the formula stops there
 test_math("Math: an HTML block ends a display formula",
     "Since $$a\n<div>x</div>",
     [math_p("Since $$a", BR, "<div>x</div>")])
@@ -3465,3 +3470,74 @@ test_default_renderer("Columns: align on every cell of the column",
     "<table><thead><tr><th>d</th></tr></thead></table>")
 test_time("Columns: a wide table of empty rows", "|a".repeat(5000) + "\n" + "|\n".repeat(5000), 100)
 test_time("Columns: 20 000 characters of dashes and colons", "|a|\n" + "|:-:".repeat(5000), 100)
+
+/*
+ Closing hashes, 1), [X], ~~~, a number that starts a line, a last backslash, entities
+*/
+
+const h2 = (/** @type {...*} */ ...children) => node(smd.Token.Heading_2, ...children)
+/** @param {string} number @param {...*} items */
+const ol_from = (number, ...items) => ({...ol(...items), attrs: {[smd.Attr.Start]: number}})
+const checked = {type: smd.Token.Checkbox, children: [], attrs: {[smd.Attr.Checked]: ""}}
+
+/** @type {[string, string, *[]][]} */
+const SMALL_CASES = [
+    ["closing hashes", "## a ##\nb", [h2("a "), para("b")]],
+    ["closing hashes and spaces", "## a **b** #  \nc", [h2("a ", node(Strong_Ast, "b"), " "), para("c")]],
+    ["closing hashes the reply ends in", "## a ##", [h2("a ")]],
+    ["hashes that close nothing", "## a # b #c C#\n", [h2("a # b #c C#")]],
+    ["an escaped hash", "## a \\#", [h2("a #")]],
+    ["a hash after a paragraph's space", "a #", [para("a #")]],
+    ["1)", "1) a\n2) b\n\n   c", [ol(li("a"), li("b", para("c")))]],
+    ["3)", "3) a", [ol_from("3", li("a"))]],
+    ["1) after a paragraph", "a\n1) b", [para("a"), ol(li("b"))]],
+    ["a year after a paragraph", "a\n2026. b", [para("a", BR, "2026. b")]],
+    ["a year after a paragraph in an item", "- a\n\n  b\n  2026. c", [ul(li("a", para("b", BR, "2026. c")))]],
+    ["a year after a mark left open", "*a\n2026. b", [para(unclosed(Italic_Ast, "*", "a", BR, "2026. b"))]],
+    ["a year after a blank line", "a\n\n2026. b", [para("a"), ol_from("2026", li("b"))]],
+    ["the next number after an item's paragraph", "1. a\n\n   b\n2. c", [ol(li("a", para("b")), li("c"))]],
+    ["a number after an item's text", "- a\n2. b", [ul(li("a")), ol_from("2", li("b"))]],
+    ["[X]", "- [X] a", [ul(li(checked, " a"))]],
+    ["a ~~~ fence", "~~~js `x` ~\na\n```\n~~~\nb",
+        [{...fence("a\n```"), attrs: {[smd.Attr.Lang]: "js `x` ~"}}, para("b")]],
+    ["a ``` fence is not closed by ~~~", "```\n~~~\n```", [fence("~~~")]],
+    ["a strike at the start of a line", "~~a~~ b", [para(node(Strike, "a"), " b")]],
+    ["a last backslash", "a \\", [para("a \\")]],
+    ["only a backslash", "\\", [para("\\")]],
+    ["a last backslash in bold", "**a \\", [para(unclosed(Strong_Ast, "**", "a \\"))]],
+    ["named entities", "&amp; &lt; &gt; &quot; &apos; &copy; &reg; &trade; &hellip; &mdash; &ndash; &laquo; &raquo; &euro; &deg; &times; &rarr; &larr;.",
+        [para("& < > \" ' © ® ™ … — – « » € ° × → ←.")]],
+    ["a non-breaking space", "a&nbsp;b", [para("a\u00a0b")]],
+    ["numbered entities", "&#233; &#x2014; &#X41; &#0; &#xD800; &#x110000; &#1114112;", [para("é — A \ufffd \ufffd \ufffd \ufffd")]],
+    ["what is no entity", "AT&T; &inconnue; &copy &#; &#x; &#xg; & &amp", [para("AT&T; &inconnue; &copy &#; &#x; &#xg; & &amp")]],
+    ["an entity is text, not Markdown", "&#42;a&#42; &amp;lt; &lt;br&gt;", [para("*a* &lt; <br>")]],
+    ["quotes as entities around bold", "&quot;**a**&quot;", [para("\"", node(Strong_Ast, "a"), "\"")]],
+    ["no entity in code", "`&amp;`\n\n```\n&amp;\n```", [para(code("&amp;")), fence("&amp;")]],
+    ["an entity in an address", "[a](u?b=1&amp;c=2) ![a&amp;b](&#117;) https://e.com/?a&amp;b x",
+        [para(link("u?b=1&c=2", "a"), " ", image("u", "a&b"), " ", url("https://e.com/?a&b", "https://e.com/?a&amp;b"), " x")]],
+    ["a word right after an ampersand", "a&https://e.com b", [para("a&", url("https://e.com"), " b")]],
+]
+for (const [title, md, expected] of SMALL_CASES) {
+    test_single_write("Small: " + title, md, expected)
+    test_chunked_write("Small: " + title, md, expected)
+}
+for (const md of ["[a](u$x", "[a](\\(x", "<a$x", "[a](\\[x"]) {
+    const text = md.replace("\\", "")
+    const expected = [para(...("[" === md[0] ? [unclosed(Link, "[", "a]"), text.slice(3)] : [text]))]
+    test_single_write("Small: a formula given back at the end: " + md, md, expected)
+}
+for (const repeat of ["&", "&a", "&#", "&#1", "&amp;", "#", " #", "~", "~~~\n"]) {
+    test_time("Small: 20 000 characters of " + JSON.stringify(repeat), "# a" + repeat.repeat(20_000 / repeat.length), 100)
+}
+
+t.test("The minified entry exports what smd.js does for a renderer", () => {
+    const {Attr, Token} = smd
+    assert.equal(min.Attr, Attr)
+    assert.equal(min.Token, Token)
+    const numbers = Object.entries(smd).filter(([name, value]) => typeof value === "number" &&
+        [...Object.values(Token), ...Object.values(Attr)].includes(/** @type {*} */(value)) && name !== "DOCUMENT")
+    assert.deepEqual(Object.keys(min).sort(), [
+        ...numbers.map(([name]) => name),
+        "Attr", "Token", "default_renderer", "parser", "parser_end", "parser_write",
+    ].sort())
+})

@@ -1,5 +1,6 @@
 export {
     // Token enum
+    Token,
     PARAGRAPH,
     HEADING_1,
     HEADING_2,
@@ -31,12 +32,14 @@ export {
     EQUATION_BLOCK,
     EQUATION_INLINE,
     // Attr enum
+    Attr,
     HREF,
     SRC,
     LANG,
     CHECKED,
     START,
     UNCLOSED,
+    ALIGN,
     // Renderer
     default_renderer,
     // Parser

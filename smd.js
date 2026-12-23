@@ -207,6 +207,7 @@ export const heading_to_level = (token) => {
  * @property {number      } indent_len      - Columns of {@link Parser.indent}; -1 after a `>`, whose next space is its own
  * @property {number      } fence_end       - Length of the run read at the start of a Code_Fence's line, which may close it; -1 when it cannot
  * @property {number      } fence_start     - Length of the run that opened it
+ * @property {string      } fence_char      - Its character: "`" or "~"
  * @property {boolean     } fence_quoted    - A line of the code block had its quote's `>`
  * @property {number      } blockquote_idx  - For Blockquote parsing
  * @property {string      } hr_char         - For horizontal rule parsing
@@ -286,6 +287,7 @@ export function parser(renderer, options) {
         hr_char    : '',
         hr_chars   : 0,
         fence_start: 0,
+        fence_char : "",
         fence_quoted: false,
         spaces     : new Uint32Array(TOKEN_ARRAY_CAP),
         indent     : "",
@@ -357,8 +359,14 @@ export function parser_end(p) {
         p.pending = ""
         eq_block_end(p, false)
     }
+    /* a last backslash escapes nothing: text */
+    if ("\\" === p.pending && p.token !== CODE_INLINE && !is_inside(p, IMAGE)) {
+        parser_write(p, "\\")
+    }
     if (p.pending.length > 0 && p.token !== NEWLINE) {
         parser_write(p, "\n")
+        /* text given back at the end may hold back a formula: [a](u $x */
+        if (MAYBE_EQ === p.token || MAYBE_EQ_BLOCK === p.token) return parser_end(p)
         if (LINE_BREAK === p.token) p.token = p.tokens[p.len]
     }
     table_row_end(p)
@@ -426,6 +434,15 @@ function end_token(p) {
     p.len -= 1
     p.token = /** @type {Token} */ (p.tokens[p.len])
     p.renderer.end_token(p.renderer.data)
+}
+
+/**
+ * @param   {Parser} p
+ * @returns {number} the index of the last token but for the inline ones */
+function block_idx(p) {
+    let idx = p.len
+    while (is_inline(p.tokens[idx])) idx -= 1
+    return idx
 }
 
 /**
@@ -620,7 +637,7 @@ function line_opens(p, char, display, lists) {
         if (HTML_BLOCK_TAGS.some(tag => tag.startsWith(next))) break
         return 0
     }
-    /* 1. item, and 1) item for display maths (smd itself opens no list on 1) */
+    /* 1. item, and 1) item for display maths: inline, $f(x,\n2) = 3$ is TeX */
     default: {
         const last = line[line.length-1]
         if ('.' === last || ')' === last) return ' ' === char ? 1 : 0
@@ -800,7 +817,8 @@ function table_align(line) {
  * @param   {Parser} p
  * @param   {typeof LIST_ORDERED | typeof LIST_UNORDERED} list
  * @param   {number} prefix_length
- * @returns {boolean} false when the lists are too deep: the marker is text */
+ * @returns {boolean} false when the marker is text: the lists are too deep, or a number other than
+ *                    1 comes in the middle of a paragraph */
 function add_list_item(p, list, prefix_length) {
     const inside = line_container(p, p.indent_len)
     if (inside < p.len && list === p.tokens[inside+1]) {
@@ -808,11 +826,11 @@ function add_list_item(p, list, prefix_length) {
     } else {
         /* - - - a — each marker on one line has the rest of it read again */
         if (inside >= (ITEM_START === p.token ? 10 : DEPTH_MAX)) return false
+        const number = LIST_ORDERED === list ? p.pending.slice(0, -1) : "1"
+        if (LINE_BREAK === p.token && "1" !== number && PARAGRAPH === p.tokens[block_idx(p)]) return false
         end_tokens_to_len(p, inside)
         add_token(p, list)
-        if (LIST_ORDERED === list && "1." !== p.pending) {
-            p.renderer.set_attr(p.renderer.data, START, p.pending.slice(0, -1))
-        }
+        if ("1" !== number) p.renderer.set_attr(p.renderer.data, START, number)
     }
     const column = p.indent_len + prefix_length
     add_token(p, LIST_ITEM)
@@ -836,13 +854,7 @@ function clear_root_pending(p) {
  * @param   {number} charcode
  * @returns {boolean} */
 function is_digit(charcode) {
-    switch (charcode) {
-    case 48: case 49: case 50: case 51: case 52:
-    case 53: case 54: case 55: case 56: case 57:
-        return true
-    default:
-        return false
-    }
+    return charcode >= 48 && charcode <= 57 // 0-9
 }
 
 /**
@@ -862,11 +874,31 @@ function is_inside(p, token) {
     return -1 !== idx_of_token(p, token, 1)
 }
 
+/* The named entities a reply may hold; the others stay as written */
+const ENTITIES = {
+    amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: "\u00a0", copy: "©", reg: "®", trade: "™",
+    hellip: "…", mdash: "—", ndash: "–", laquo: "«", raquo: "»", euro: "€", deg: "°", times: "×",
+    rarr: "→", larr: "←",
+}
+
 /**
- * An address as a browser sends it. What is escaped already stays so.
+ * @param   {string} text
+ * @returns {string} */
+function decode_entities(text) {
+    return text.replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|(\w+));/gi, (entity, decimal, hex, name) => {
+        if (name) return Object.hasOwn(ENTITIES, name) ? ENTITIES[/** @type {keyof ENTITIES} */(name)] : entity
+        const code = decimal ? +decimal : parseInt(hex, 16)
+        return 0 === code || code > 0x10ffff || code >= 0xd800 && code < 0xe000 ? "\ufffd" : String.fromCodePoint(code)
+    })
+}
+
+/**
+ * An address as a browser sends it. What is escaped already stays so. Its entities are read here,
+ * so that the renderer decides on the address a browser would follow: java&#115;cript:
  * @param   {string} url
  * @returns {string} */
 function encode_url(url) {
+    url = decode_entities(url)
     try {
         return encodeURI(url).replace(/%25/g, "%")
     } catch {
@@ -881,8 +913,8 @@ function encode_url(url) {
  * @param   {string} prefix - What the address lacks: "http://" or "mailto:"
  * @returns {void  } */
 function end_raw_url(p, text, prefix) {
-    p.renderer.set_attr(p.renderer.data, HREF, encode_url(prefix + text))
     add_text(p)
+    p.renderer.set_attr(p.renderer.data, HREF, encode_url(prefix + text))
     end_token(p)
 }
 
@@ -1063,8 +1095,6 @@ export function parser_write(p, chunk) {
         case ITEM_START:
         case DOCUMENT:
         case BLOCKQUOTE:
-            console.assert(p.text.length === 0, "Root should not have any text")
-
             /* A rule's line is held in pending until its end: reading pending[0] there would
                flatten that growing string on every character, quadratic over the line */
             switch (p.hr_chars > 0 ? p.hr_char : p.pending[0]) {
@@ -1090,7 +1120,6 @@ export function parser_write(p, chunk) {
                 p.pending = char
                 continue
             case '\n':
-                console.assert(p.pending.length === 1)
                 /* A blank line ends all but the list items: the indentation of the next line
                    says which ones it is in. After a marker, it is the marker's line that ends */
                 if (ITEM_START === p.token) {
@@ -1143,7 +1172,6 @@ export function parser_write(p, chunk) {
             case '*':
             case '_':
                 if (p.hr_chars === 0) {
-                    console.assert(p.pending.length === 1, "Pending should be one character")
                     p.hr_chars = 1
                     p.hr_char = p.pending
                 }
@@ -1188,11 +1216,12 @@ export function parser_write(p, chunk) {
                 break // fail
             /* Code Fence */
             case '`':
+            case '~':
                 /*  ``?
                       ^
                 */
                 if (p.pending.length < 3) {
-                    if ('`' === char) {
+                    if (char === p.pending[0]) {
                         p.pending = pending_with_char
                         p.fence_start = pending_with_char.length
                         continue
@@ -1204,21 +1233,15 @@ export function parser_write(p, chunk) {
                 /*  ```code`
                            ^
                 */
-                if ('`' === char && p.pending.length !== p.fence_start) break // fail
+                if ('`' === char && '`' === p.pending[0] && p.pending.length !== p.fence_start) break // fail
 
                 switch (char) {
-                case '`':
-                    /*  ````?
-                           ^
-                    */
-                    p.pending = pending_with_char
-                    p.fence_start = pending_with_char.length
-                    continue
                 case '\n': {
                     /*  ```lang\n
                                 ^
                     */
-                    const column = Math.max(0, p.indent_len)
+                    const column     = Math.max(0, p.indent_len)
+                    const fence_char = p.pending[0]
                     end_tokens_to_line(p)
                     add_token(p, CODE_FENCE)
                     p.spaces[p.len] = column
@@ -1228,13 +1251,15 @@ export function parser_write(p, chunk) {
                     clear_root_pending(p)
                     p.blockquote_idx = 0
                     p.fence_quoted = false
+                    p.fence_char = fence_char
                     p.token = NEWLINE
                     continue
                 }
                 default:
-                    /*  ```lang\n
-                            ^
+                    /*  ````?  ```lang\n
+                           ^       ^
                     */
+                    if (char === p.pending[0] && p.pending.length === p.fence_start) p.fence_start += 1
                     p.pending = pending_with_char
                     continue
                 }
@@ -1252,12 +1277,13 @@ export function parser_write(p, chunk) {
                 12. foo
                    ^
                 */
-                if ('.' === p.pending[p.pending.length-1]) {
+                if (/[.)]$/.test(p.pending)) {
                     if (' ' !== char || !add_list_item(p, LIST_ORDERED, p.pending.length+1)) break // fail
                     continue
                 } else {
                     const char_code = char.charCodeAt(0)
                     if (46 === char_code || // '.'
+                        41 === char_code || // ')'
                         is_digit(char_code) // 0-9
                     ) {
                         p.pending = pending_with_char
@@ -1445,7 +1471,7 @@ export function parser_write(p, chunk) {
                                 ^
                     the line is held, the newline before it too, while it may be the closer
                 */
-                if ('`' === char && p.fence_end < p.fence_start) {
+                if (char === p.fence_char && p.fence_end < p.fence_start) {
                     p.fence_end += 1
                     p.pending    = pending_with_char
                     continue
@@ -1538,7 +1564,7 @@ export function parser_write(p, chunk) {
                 p.pending = pending_with_char
                 continue
             case 1:
-                if (' ' !== char && 'x' !== char) break // fail
+                if (' ' !== char && 'x' !== char && 'X' !== char) break // fail
                 p.pending = pending_with_char
                 continue
             case 2:
@@ -1548,7 +1574,7 @@ export function parser_write(p, chunk) {
             case 3:
                 if (' ' !== char) break // fail
                 p.renderer.add_token(p.renderer.data, CHECKBOX)
-                if ('x' === p.pending[1]) {
+                if (' ' !== p.pending[1]) {
                     p.renderer.set_attr(p.renderer.data, CHECKED, "")
                 }
                 p.renderer.end_token(p.renderer.data)
@@ -2009,13 +2035,8 @@ export function parser_write(p, chunk) {
                 p.pending = char
                 continue
             default:
-                let charcode = char.charCodeAt(0)
                 p.pending = ""
-                p.text += is_digit(charcode)                 || // 0-9
-                          (charcode >= 65 && charcode <= 90) || // A-Z
-                          (charcode >= 97 && charcode <= 122)   // a-z
-                            ? pending_with_char
-                            : char
+                p.text += is_alnum(char.charCodeAt(0)) ? pending_with_char : char
                 continue
             }
         /* Newline */
@@ -2030,8 +2051,7 @@ export function parser_write(p, chunk) {
                 break
 
             /* # *a — the line ends a heading, whatever is open in it */
-            let block = p.len
-            while (is_inline(p.tokens[block])) block -= 1
+            const block = block_idx(p)
             add_text(p)
             if (0 !== heading_to_level(/** @type {Token} */(p.tokens[block]))) {
                 end_tokens_to_len(p, block-1)
@@ -2086,6 +2106,40 @@ export function parser_write(p, chunk) {
             read_marks(p, char)
             parser_write(p, char)
             continue
+        /* ## Heading ## — hashes after a space, alone at the end of the line, are not text */
+        case '#':
+            if (0 === heading_to_level(/** @type {Token} */(p.token)) || !/^\s?$/.test(text_end(p))) break
+            if ('#' === char && !p.pending.endsWith(' ') || ' ' === char) {
+                p.pending = pending_with_char
+                continue
+            }
+            if ('\n' !== char) break
+            p.pending = ""
+            parser_write(p, char)
+            continue
+        /* &amp; &#38; &#x26; */
+        case '&':
+            if (p.token === EQUATION_BLOCK ||
+                p.token === EQUATION_INLINE)
+                break
+            if (p.pending.length < 10 && (is_alnum(char.charCodeAt(0)) || '#' === char)) {
+                p.pending = pending_with_char
+                continue
+            }
+            if (';' === char) {
+                p.text += decode_entities(pending_with_char)
+                p.pending = ""
+                continue
+            }
+            /* read again: a&https://e.com */
+            if (p.pending.length > 1) {
+                const rest = p.pending.slice(1) + char
+                p.text   += '&'
+                p.pending = ""
+                parser_write(p, rest)
+                continue
+            }
+            break
         /* | *.tsx | — a cell ends at its pipe, whatever is open in it */
         case '|': {
             const cell = idx_of_token(p, TABLE_CELL, 1)
