@@ -132,7 +132,11 @@ export const
        the space dropped after them. The default renderer puts the opener and the token's
        children in its place. On an Equation_Block ("$$" or "\\["), the block ended at a blank
        line or at a line that opens a block, so it was not maths (Pandoc). */
-    UNCLOSED = 32
+    UNCLOSED = 32,
+    /* On a Table, once its line of dashes is read, when a column is aligned: "left", "center",
+       "right" or nothing by column, with commas between: "left,,right". The default renderer
+       puts it on the cells, those of the first row too, which it has written already. */
+    ALIGN    = 64
 
 /** @enum {(typeof Attr)[keyof typeof Attr]} */
 export const Attr = /** @type {const} */({
@@ -142,6 +146,7 @@ export const Attr = /** @type {const} */({
     Checked : CHECKED,
     Start   : START,
     Unclosed: UNCLOSED,
+    Align   : ALIGN,
 })
 
 /**
@@ -155,6 +160,7 @@ export function attr_to_html_attr(type) {
     case CHECKED:  return "checked"
     case START:    return "start"
     case UNCLOSED: return "data-unclosed"
+    case ALIGN:    return "align"
     }
 }
 
@@ -206,6 +212,9 @@ export const heading_to_level = (token) => {
  * @property {string      } hr_char         - For horizontal rule parsing
  * @property {number      } hr_chars        - For horizontal rule parsing
  * @property {number      } table_state
+ * @property {number      } table_columns   - Cells of the table's first row
+ * @property {number      } table_cells     - Cells of the row being read
+ * @property {number      } table_filled    - Empty cells added to the table's short rows
  * @property {string      } code_open       - What opened the Code_Inline: its backticks, and the space dropped after them
  * @property {number      } strong_em       - Index of a Strong that *** opened with an Italic in it, 0 if none
  * @property {number      } link_depth      - Brackets opened inside a Link or Image's text, or parentheses in an address, not yet closed
@@ -253,6 +262,10 @@ const TOKEN_ARRAY_CAP = 256
    So is the marker of a list or a quote. */
 const DEPTH_MAX = 100
 
+/* Empty cells a table's short rows are given, all together: a wide first row over many empty
+   ones would make millions. */
+const TABLE_FILL_MAX = 4096
+
 /**
  * Makes a new Parser object.
  * @param   {Any_Renderer   } renderer
@@ -278,6 +291,9 @@ export function parser(renderer, options) {
         indent     : "",
         indent_len : 0,
         table_state: 0,
+        table_columns: 0,
+        table_cells: 0,
+        table_filled: 0,
         code_open  : "",
         strong_em  : 0,
         link_depth : 0,
@@ -345,6 +361,7 @@ export function parser_end(p) {
         parser_write(p, "\n")
         if (LINE_BREAK === p.token) p.token = p.tokens[p.len]
     }
+    table_row_end(p)
     while (is_inline(p.token)) end_open_token(p)
 }
 
@@ -745,10 +762,32 @@ function table_row_end(p) {
     const row = idx_of_token(p, TABLE_ROW, 1)
     if (-1 === row) return false
     add_text(p)
-    end_tokens_to_len(p, row - 1)
+    end_tokens_to_len(p, row)
+    /* | a | — a short row has the cells it lacks, empty */
+    if (0 === p.table_state) p.table_columns = p.table_cells
+    for (; p.table_cells < p.table_columns && p.table_filled < TABLE_FILL_MAX; p.table_cells += 1) {
+        add_token(p, TABLE_CELL)
+        end_token(p)
+        p.table_filled += 1
+    }
+    end_token(p)
+    p.table_cells = 0
     p.table_state = Math.min(p.table_state + 1, 2)
     p.blockquote_idx = 0
     return true
+}
+
+/**
+ * |:--|---|--:| — the alignment of each column, see {@link ALIGN}
+ * @param   {string} line
+ * @returns {string} "" when none is aligned */
+function table_align(line) {
+    const align = line.trim().replace(/^\||\|$/g, "").split("|").map(cell => {
+        cell = cell.trim()
+        const right = cell.endsWith(":")
+        return !cell.startsWith(":") ? right ? "right" : "" : right ? "center" : "left"
+    })
+    return align.some(Boolean) ? align.join(",") : ""
 }
 
 /**
@@ -1233,6 +1272,8 @@ export function parser_write(p, chunk) {
                 end_tokens_to_line(p)
                 add_token(p, TABLE)
                 add_token(p, TABLE_ROW)
+                p.table_cells  = 0
+                p.table_filled = 0
 
                 clear_root_pending(p)
                 parser_write(p, char)
@@ -1293,6 +1334,8 @@ export function parser_write(p, chunk) {
                     if (/^ *$/.test(p.pending)) {
                         p.pending = char
                     } else {
+                        const align = table_align(p.pending)
+                        if ("" !== align) p.renderer.set_attr(p.renderer.data, ALIGN, align)
                         p.pending = ""
                         p.blockquote_idx = 0
                     }
@@ -1370,18 +1413,18 @@ export function parser_write(p, chunk) {
             case "|":
                 add_token(p, TABLE_CELL)
                 end_token(p)
+                p.table_cells += 1
                 p.pending = ""
                 parser_write(p, char)
                 continue
             case "\n":
-                end_token(p)
-                p.table_state = Math.min(p.table_state+1, 2)
+                table_row_end(p)
                 p.pending = ""
-                p.blockquote_idx = 0
                 parser_write(p, char)
                 continue
             default:
                 add_token(p, TABLE_CELL)
+                p.table_cells += 1
                 parser_write(p, char)
                 continue
             }
@@ -2202,6 +2245,7 @@ export function parser_write(p, chunk) {
  * @typedef  {object} Default_Renderer_Data
  * @property {HTMLElement[]} nodes
  * @property {number       } index
+ * @property {string[]     } align - Of the table being written, by column: see {@link ALIGN}
  *
  * @typedef {Renderer          <Default_Renderer_Data>} Default_Renderer
  * @typedef {Renderer_Add_Token<Default_Renderer_Data>} Default_Renderer_Add_Token
@@ -2222,6 +2266,7 @@ export function default_renderer(root) {
         data    : {
             nodes: /**@type {*}*/([root,,,,,]),
             index: 0,
+            align: [],
         },
     }
 }
@@ -2269,6 +2314,7 @@ export function default_add_token(data, type) {
         break
     case TABLE:
         slot = document.createElement("table")
+        data.align = []
         break
     case TABLE_ROW:
         switch (parent.children.length) {
@@ -2285,6 +2331,8 @@ export function default_add_token(data, type) {
         break
     case TABLE_CELL:
         slot = document.createElement(parent.parentElement?.tagName === "THEAD" ? "th" : "td")
+        const align = data.align[parent.children.length]
+        if (align) slot.setAttribute("align", align)
         break
     case EQUATION_BLOCK:  slot = document.createElement("equation-block"); break
     case EQUATION_INLINE: slot = document.createElement("equation-inline"); break
@@ -2312,6 +2360,14 @@ export function default_set_attr(data, type, value) {
         if ("EQUATION-BLOCK" === node.tagName) node.replaceWith(("\\[" === value ? "[" : value) + "\n" + node.textContent)
         else node.replaceWith(value, ...node.childNodes)
         parent.normalize()
+        return
+    }
+    if (ALIGN === type) {
+        data.align = value.split(",")
+        const cells = node.children[0].children[0].children
+        data.align.forEach((align, i) => {
+            if (align && cells[i]) cells[i].setAttribute("align", align)
+        })
         return
     }
     node.setAttribute(attr_to_html_attr(type), value)

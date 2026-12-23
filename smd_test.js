@@ -3433,3 +3433,35 @@ for (const [first, repeat] of [
     test_time("Container: lists nested in 20 000 characters", deep, 100)
     test_time("Container: 20 000 characters of markers on one line", "- ".repeat(10_000) + "a", 100)
 }
+
+/*
+ A table's columns: their alignment, and the cells a short row lacks
+*/
+
+/** @param {string} align @param {...*} rows */
+const aligned = (align, ...rows) => ({...table(...rows), attrs: {[smd.Attr.Align]: align}})
+
+/** @type {[string, string, *[]][]} */
+const COLUMN_CASES = [
+    ["left, none and right", "| a | b | c |\n|:--|---|--:|\n| d | e | f |",
+        [aligned("left,,right", [[" a "], [" b "], [" c "]], [[" d "], [" e "], [" f "]])]],
+    ["center, without outer pipes on the line of dashes", "| a | b |\n :-: | -\n| c | d |",
+        [aligned("center,", [[" a "], [" b "]], [[" c "], [" d "]])]],
+    ["no alignment says nothing", "| a |\n| - |", [table([[" a "]])]],
+    ["each table has its own", "|a|\n|-:|\n\n|b|\n|--|", [aligned("right", [["a"]]), table([["b"]])]],
+    ["a short row", "|a|b|c|\n|-|-|-|\n|d|\n|e|f\n|g|h|i|",
+        [table([["a"], ["b"], ["c"]], [["d"], [], []], [["e"], ["f"], []], [["g"], ["h"], ["i"]])]],
+    ["a short row the reply ends in", "|a|b|\n|-|-|\n|d", [table([["a"], ["b"]], [["d"], []])]],
+    ["a cell too many", "|a|\n|-|\n|b|c|", [table([["a"]], [["b"], ["c"]])]],
+]
+for (const [title, md, expected] of COLUMN_CASES) {
+    test_single_write("Columns: " + title, md, expected)
+    test_chunked_write("Columns: " + title, md, expected)
+}
+test_default_renderer("Columns: align on every cell of the column",
+    "|a|b|\n|:-|-:|\n|c|\n\n|d|\n|-|",
+    "<table><thead><tr><th align=\"left\">a</th><th align=\"right\">b</th></tr></thead>" +
+    "<tbody><tr><td align=\"left\">c</td><td align=\"right\"></td></tr></tbody></table>" +
+    "<table><thead><tr><th>d</th></tr></thead></table>")
+test_time("Columns: a wide table of empty rows", "|a".repeat(5000) + "\n" + "|\n".repeat(5000), 100)
+test_time("Columns: 20 000 characters of dashes and colons", "|a|\n" + "|:-:".repeat(5000), 100)
