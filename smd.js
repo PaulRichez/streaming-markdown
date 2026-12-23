@@ -42,7 +42,10 @@ export const
     MAYBE_TASK      = 103,
     MAYBE_BR        = 104,
     MAYBE_EQ_BLOCK  = 105,
-    MAYBE_EQ        = 106
+    MAYBE_EQ        = 106,
+    LINE_START      = 107, // a block ended with the line before
+    BLANK_LINE      = 108, // a blank line came before
+    ITEM_START      = 109  // a list item's marker came before, on the same line
 
 /** @enum {(typeof Token)[keyof typeof Token]} */
 export const Token = /** @type {const} */({
@@ -193,11 +196,12 @@ export const heading_to_level = (token) => {
  * @property {Uint32Array } tokens          - Current token and it's parents (a slice of a tree)
  * @property {number      } len             - Number of tokens in types without root
  * @property {number      } token           - Last token in the tree
- * @property {Uint8Array  } spaces
- * @property {string      } indent
- * @property {number      } indent_len
- * @property {number      } fence_end       - For {@link Token.Code_Fence} parsing
- * @property {number      } fence_start
+ * @property {Uint32Array } spaces          - By token: the column a List_Item's or a code block's content starts at, from its line's start or its quote's `>`
+ * @property {string      } indent          - Spaces and tabs read at the start of the line, after the quotes' `>`
+ * @property {number      } indent_len      - Columns of {@link Parser.indent}; -1 after a `>`, whose next space is its own
+ * @property {number      } fence_end       - Length of the run read at the start of a Code_Fence's line, which may close it; -1 when it cannot
+ * @property {number      } fence_start     - Length of the run that opened it
+ * @property {boolean     } fence_quoted    - A line of the code block had its quote's `>`
  * @property {number      } blockquote_idx  - For Blockquote parsing
  * @property {string      } hr_char         - For horizontal rule parsing
  * @property {number      } hr_chars        - For horizontal rule parsing
@@ -245,8 +249,9 @@ const HTML_BLOCK_TAGS = [
 
 const TOKEN_ARRAY_CAP = 256
 
-/* Past this depth a mark that would open is text: each one left open nests in the last one. */
-const INLINE_DEPTH_MAX = 100
+/* Past this depth a mark that would open is text: each one left open nests in the last one.
+   So is the marker of a list or a quote. */
+const DEPTH_MAX = 100
 
 /**
  * Makes a new Parser object.
@@ -268,7 +273,8 @@ export function parser(renderer, options) {
         hr_char    : '',
         hr_chars   : 0,
         fence_start: 0,
-        spaces     : new Uint8Array(TOKEN_ARRAY_CAP),
+        fence_quoted: false,
+        spaces     : new Uint32Array(TOKEN_ARRAY_CAP),
         indent     : "",
         indent_len : 0,
         table_state: 0,
@@ -335,7 +341,7 @@ export function parser_end(p) {
         p.pending = ""
         eq_block_end(p, false)
     }
-    if (p.pending.length > 0) {
+    if (p.pending.length > 0 && p.token !== NEWLINE) {
         parser_write(p, "\n")
         if (LINE_BREAK === p.token) p.token = p.tokens[p.len]
     }
@@ -645,81 +651,89 @@ function idx_of_token(p, token, start_idx) {
  * @returns {void  } */
 function end_tokens_to_len(p, len) {
 
-    // TODO: specific token state should be reset only when the token ends
-    p.fence_start = 0
-
     while (p.len > len) {
         end_open_token(p)
     }
 }
 
 /**
+ * The innermost quote or list item the line being read is in: those whose `>` was read, then the
+ * items it is indented enough for.
  * @param   {Parser} p
- * @param   {number} indent
- * @returns {number} */
-function end_tokens_to_indent(p, indent) {
-
-    let idx = 0
-    for (let i = 0; i <= p.len; i += 1) {
-        indent -= p.spaces[i]
-        if (indent < 0) {
-            break   
-        }
+ * @param   {number} indent - {@link Parser.indent_len}, or Infinity for a blank line, which leaves no item
+ * @returns {number} its index, 0 for the document */
+function line_container(p, indent) {
+    let idx = p.blockquote_idx
+    for (let i = idx+1; i <= p.len; i += 1) {
         switch (p.tokens[i]) {
-        case CODE_BLOCK:
-        case CODE_FENCE:
-        case BLOCKQUOTE:
+        case LIST_ORDERED:
+        case LIST_UNORDERED:
+            continue
         case LIST_ITEM:
+            if (p.spaces[i] > indent) return idx
             idx = i
-            break
+            continue
         }
+        break
     }
-
-    while (p.len > idx) {end_open_token(p)}
-    
-    return indent
+    return idx
 }
 
 /**
+ * Columns the line is indented by in its list item, or in its quote or the document.
+ * @param   {Parser} p
+ * @returns {number} */
+function indent_in_container(p) {
+    const idx = line_container(p, p.indent_len)
+    return p.indent_len - (LIST_ITEM === p.tokens[idx] ? p.spaces[idx] : 0)
+}
+
+/**
+ * A block starts on this line: end what the line is not in.
+ * @param   {Parser} p
+ * @returns {void  } */
+function end_tokens_to_line(p) {
+    end_tokens_to_len(p, line_container(p, p.indent_len))
+}
+
+/**
+ * A `>` at the start of a line: of a quote the line goes on, or -1.
+ * @param   {Parser} p
+ * @returns {number} the index of the quote */
+function next_quote(p) {
+    const idx = line_container(p, p.indent_len) + 1
+    return idx <= p.len && BLOCKQUOTE === p.tokens[idx] ? idx : -1
+}
+
+/**
+ * Read a space or a tab at the start of a line. A tab goes to the next multiple of 4.
  * @param   {Parser } p
- * @param   {Token  } list_token
- * @returns {boolean} added a new list */
-function continue_or_add_list(p, list_token) {
-    /* will create a new list inside the last item
-       if the amount of spaces is greater than the last one (with prefix)
-       1. foo
-          - bar      <- new nested ul
-             - baz   <- new nested ul
-          12. qux    <- cannot be nested in "baz" or "bar",
-                        so it's a new list in "foo"
-    */
-    let list_idx = -1
-    let item_idx = -1
-
-    for (let i = p.blockquote_idx+1; i <= p.len; i += 1) {
-        if (p.tokens[i] === LIST_ITEM) {
-            if (p.indent_len < p.spaces[i]) {
-                item_idx = -1
-                break
-            }
-            item_idx = i
-        } else if (p.tokens[i] === list_token) {
-            list_idx = i
-        }
+ * @param   {string } char
+ * @returns {boolean} it was one */
+function read_indent(p, char) {
+    if (' ' !== char && '\t' !== char) return false
+    if (-1 === p.indent_len && ' ' === char) {
+        p.indent_len = 0
+        return true
     }
-
-    if (item_idx === -1) {
-        if (list_idx === -1) {
-            end_tokens_to_len(p, p.blockquote_idx)
-            add_token(p, list_token)
-            return true
-        }
-        end_tokens_to_len(p, list_idx)
-        return false
-    }
-    end_tokens_to_len(p, item_idx)
-    add_token(p, list_token)
+    if (-1 === p.indent_len) p.indent_len = 0
+    p.indent     += char
+    p.indent_len += ' ' === char ? 1 : 4 - p.indent_len % 4
     return true
+}
+
+/**
+ * What is left of an indentation once so many columns of it are taken.
+ * @param   {string} indent
+ * @param   {number} columns
+ * @returns {string} */
+function strip_indent(indent, columns) {
+    let column = 0
+    let i      = 0
+    for (; i < indent.length && column < columns; i += 1) {
+        column += '\t' === indent[i] ? 4 - column % 4 : 1
+    }
+    return " ".repeat(Math.max(0, column - columns)) + indent.slice(i)
 }
 
 /**
@@ -738,16 +752,36 @@ function table_row_end(p) {
 }
 
 /**
- * Create a new list
- * or continue the last one
- * @param   {Parser } p
- * @param   {number } prefix_length
- * @returns {void   } */
-function add_list_item(p, prefix_length) {
+ * Add an item to the list the line goes on, or to a new one in what holds the line:
+ *
+ * 1. foo
+ *    - bar      <- a new list in "foo"
+ *      - baz    <- a new list in "bar"
+ *    - qux      <- the list of "bar"
+ * @param   {Parser} p
+ * @param   {typeof LIST_ORDERED | typeof LIST_UNORDERED} list
+ * @param   {number} prefix_length
+ * @returns {boolean} false when the lists are too deep: the marker is text */
+function add_list_item(p, list, prefix_length) {
+    const inside = line_container(p, p.indent_len)
+    if (inside < p.len && list === p.tokens[inside+1]) {
+        end_tokens_to_len(p, inside+1)
+    } else {
+        /* - - - a — each marker on one line has the rest of it read again */
+        if (inside >= (ITEM_START === p.token ? 10 : DEPTH_MAX)) return false
+        end_tokens_to_len(p, inside)
+        add_token(p, list)
+        if (LIST_ORDERED === list && "1." !== p.pending) {
+            p.renderer.set_attr(p.renderer.data, START, p.pending.slice(0, -1))
+        }
+    }
+    const column = p.indent_len + prefix_length
     add_token(p, LIST_ITEM)
-    p.spaces[p.len] = p.indent_len + prefix_length
     clear_root_pending(p)
-    p.token = MAYBE_TASK
+    p.spaces[p.len] = column
+    p.indent_len    = column
+    p.token         = ITEM_START
+    return true
 }
 
 /**
@@ -870,7 +904,7 @@ function read_marks(p, char) {
     const word   = WORD.test(prev)
     const opens  = !SPACE.test(char) &&
                    !(word && ('_' === symbol || PUNCTUATION.test(char))) &&
-                   p.len < INLINE_DEPTH_MAX
+                   p.len < DEPTH_MAX
 
     let left = p.pending.length
     p.pending = ""
@@ -926,25 +960,55 @@ export function parser_write(p, chunk) {
     for (const char of chunk) {
 
         /*
-         Handle newlines
+         The start of a line of a code block, up to the code: the > and the indentation of what
+         holds the block. The newlines before it are in pending.
         */
         if (p.token === NEWLINE) {
-            switch (char) {
-            case ' ':
-                p.indent_len += 1
-                continue
-            case '\t':
-                p.indent_len += 4
-                continue
+            if (read_indent(p, char)) continue
+            if ('>' === char) {
+                const quote = next_quote(p)
+                if (-1 !== quote) {
+                    p.fence_quoted   = true
+                    p.blockquote_idx = quote
+                    p.indent         = ""
+                    p.indent_len     = -1
+                    continue
+                }
             }
-            
-            let indent = end_tokens_to_indent(p, p.indent_len)
-            
-            p.indent_len = 0
-            p.token = p.tokens[p.len]
+            const fenced = CODE_FENCE === p.tokens[p.len]
+            const blank  = '\n' === char
+            const inside = line_container(p, blank ? Infinity : p.indent_len)
 
-            if (indent > 0) {
-                parser_write(p, " ".repeat(indent))
+            if ((fenced || blank || p.indent_len >= p.spaces[p.len]) && (
+                inside === p.len-1 ||
+                /* > ```\ncode — no line has its >, and the code is the quote's all the same */
+                fenced && !p.fence_quoted && BLOCKQUOTE === p.tokens[inside+1]
+            )) {
+                const indent = strip_indent(p.indent, p.spaces[p.len])
+                const line   = p.pending + indent
+                p.indent         = ""
+                p.indent_len     = 0
+                p.blockquote_idx = 0
+                if (blank) {
+                    /* an indented block does not end on blank lines: held, they go with the next one */
+                    if (fenced) {
+                        p.text   += line
+                        p.pending = char
+                    } else {
+                        p.pending += char
+                    }
+                    continue
+                }
+                p.token     = p.tokens[p.len]
+                p.pending   = line
+                p.fence_end = fenced && indent.length < 4 ? 0 : -1
+            } else {
+                /* the block ended with the line before, and this one is read as any other */
+                const after_blank = p.pending.length > 1
+                add_text(p)
+                end_token(p)
+                p.token   = after_blank ? BLANK_LINE : LINE_START
+                p.pending = ""
             }
         }
 
@@ -955,53 +1019,50 @@ export function parser_write(p, chunk) {
         */
         switch (p.token) {
         case LINE_BREAK:
+        case LINE_START:
+        case BLANK_LINE:
+        case ITEM_START:
         case DOCUMENT:
         case BLOCKQUOTE:
-        case LIST_ORDERED:
-        case LIST_UNORDERED:
             console.assert(p.text.length === 0, "Root should not have any text")
 
             /* A rule's line is held in pending until its end: reading pending[0] there would
                flatten that growing string on every character, quadratic over the line */
             switch (p.hr_chars > 0 ? p.hr_char : p.pending[0]) {
             case undefined:
+                if (read_indent(p, char)) continue
+
+                if (LINE_BREAK !== p.token && '\n' !== char) {
+                    /*     code — a paragraph's next line is not code, however indented */
+                    const indent = indent_in_container(p)
+                    if (indent >= 4) {
+                        const column = p.indent_len - indent + 4
+                        end_tokens_to_line(p)
+                        add_token(p, CODE_BLOCK)
+                        p.spaces[p.len] = column
+                        p.text = strip_indent(p.indent, column)
+                        clear_root_pending(p)
+                        parser_write(p, char)
+                        continue
+                    }
+                    /* -   item — its content starts after the spaces */
+                    if (ITEM_START === p.token) p.spaces[p.len] = p.indent_len
+                }
                 p.pending = char
-                continue
-            case ' ':
-                console.assert(p.pending.length === 1)
-                p.pending = char
-                p.indent += ' '
-                p.indent_len += 1
-                continue
-            case '\t':
-                console.assert(p.pending.length === 1)
-                p.pending = char
-                p.indent += '\t'
-                p.indent_len += 4
                 continue
             case '\n':
                 console.assert(p.pending.length === 1)
-                /*
-                 Lists can have an empty line in between items:
-                 1. foo
-                 <empty>
-                 2. bar
-                */
-                if (p.tokens[p.len] === LIST_ITEM && p.token === LINE_BREAK) {
-                    end_token(p)
-                    clear_root_pending(p)
-                    p.pending = char
-                    continue
+                /* A blank line ends all but the list items: the indentation of the next line
+                   says which ones it is in. After a marker, it is the marker's line that ends */
+                if (ITEM_START === p.token) {
+                    p.token = LINE_START
+                } else {
+                    end_tokens_to_len(p, line_container(p, Infinity))
+                    p.token = BLANK_LINE
                 }
-                /*
-                 Exit out of tokens
-                 And ignore newlines in root
-                */
-                end_tokens_to_len(p, p.blockquote_idx)
                 clear_root_pending(p)
                 p.blockquote_idx = 0
-                p.fence_start = 0
-                p.pending = char
+                parser_write(p, char)
                 continue
             /* Heading */
             case '#':
@@ -1013,7 +1074,7 @@ export function parser_write(p, chunk) {
                     }
                     break // fail
                 case ' ':
-                    end_tokens_to_indent(p, p.indent_len)
+                    end_tokens_to_line(p)
                     add_token(p, heading_from_level(p.pending.length))
                     clear_root_pending(p)
                     continue
@@ -1021,23 +1082,19 @@ export function parser_write(p, chunk) {
                 break // fail
             /* Blockquote */
             case '>': {
-                const next_blockquote_idx = idx_of_token(p, BLOCKQUOTE, p.blockquote_idx+1)
-
-                /*
-                Only when there is no blockquote to the right of blockquote_idx
-                a new blockquote can be created
-                */
-                if (next_blockquote_idx === -1) {
-                    end_tokens_to_indent(p, p.indent_len)
-                    p.blockquote_idx += 1
-                    p.fence_start = 0
-                    add_token(p, BLOCKQUOTE)
+                const quote = next_quote(p)
+                if (-1 !== quote) {
+                    p.blockquote_idx = quote
                 } else {
-                    p.blockquote_idx = next_blockquote_idx
+                    if (line_container(p, p.indent_len) >= DEPTH_MAX) break // fail
+                    end_tokens_to_line(p)
+                    add_token(p, BLOCKQUOTE)
+                    p.blockquote_idx = p.len
                 }
 
                 clear_root_pending(p)
-                p.pending = char
+                p.indent_len = -1
+                parser_write(p, char)
                 continue
             }
             /* Horizontal Rule
@@ -1063,11 +1120,13 @@ export function parser_write(p, chunk) {
                         continue
                     case '\n':
                         if (p.hr_chars < 3) break
-                        end_tokens_to_indent(p, p.indent_len)
+                        end_tokens_to_line(p)
                         p.renderer.add_token(p.renderer.data, RULE)
                         p.renderer.end_token(p.renderer.data)
                         clear_root_pending(p)
+                        p.blockquote_idx = 0
                         p.hr_chars = 0
+                        p.token = LINE_START
                         continue
                     }
 
@@ -1080,10 +1139,9 @@ export function parser_write(p, chunk) {
                 /  * **baz**
                 /*/
                 if ('_' !== p.pending[0] &&
-                    ' ' === p.pending[1]
+                    ' ' === p.pending[1] &&
+                    add_list_item(p, LIST_UNORDERED, 2)
                 ) {
-                    continue_or_add_list(p, LIST_UNORDERED)
-                    add_list_item(p, 2)
                     parser_write(p, pending_with_char.slice(2))
                     continue
                 }
@@ -1104,36 +1162,33 @@ export function parser_write(p, chunk) {
                     break // fail
                 }
 
+                /*  ```code`
+                           ^
+                */
+                if ('`' === char && p.pending.length !== p.fence_start) break // fail
+
                 switch (char) {
                 case '`':
                     /*  ````?
                            ^
                     */
-                    if (p.pending.length === p.fence_start) {
-                        p.pending = pending_with_char
-                        p.fence_start = pending_with_char.length
-                    }
-                    /*  ```code`
-                               ^
-                    */
-                    else {
-                        add_token(p, PARAGRAPH)
-                        clear_root_pending(p)
-                        p.fence_start = 0
-                        parser_write(p, pending_with_char)
-                    }
+                    p.pending = pending_with_char
+                    p.fence_start = pending_with_char.length
                     continue
                 case '\n': {
                     /*  ```lang\n
                                 ^
                     */
-                    end_tokens_to_indent(p, p.indent_len)
-        
+                    const column = Math.max(0, p.indent_len)
+                    end_tokens_to_line(p)
                     add_token(p, CODE_FENCE)
+                    p.spaces[p.len] = column
                     if (p.pending.length > p.fence_start) {
                         p.renderer.set_attr(p.renderer.data, LANG, p.pending.slice(p.fence_start))
                     }
                     clear_root_pending(p)
+                    p.blockquote_idx = 0
+                    p.fence_quoted = false
                     p.token = NEWLINE
                     continue
                 }
@@ -1149,10 +1204,7 @@ export function parser_write(p, chunk) {
             The other list types are handled with HORIZONTAL_RULE
             */
             case '+':
-                if (' ' !== char) break // fail
-
-                continue_or_add_list(p, LIST_UNORDERED)
-                add_list_item(p, 2)
+                if (' ' !== char || !add_list_item(p, LIST_UNORDERED, 2)) break // fail
                 continue
             /* List Ordered */
             case '0': case '1': case '2': case '3': case '4':
@@ -1162,12 +1214,7 @@ export function parser_write(p, chunk) {
                    ^
                 */
                 if ('.' === p.pending[p.pending.length-1]) {
-                    if (' ' !== char) break // fail
-
-                    if (continue_or_add_list(p, LIST_ORDERED) && p.pending !== "1.") {
-                        p.renderer.set_attr(p.renderer.data, START, p.pending.slice(0, -1))
-                    }
-                    add_list_item(p, p.pending.length+1)
+                    if (' ' !== char || !add_list_item(p, LIST_ORDERED, p.pending.length+1)) break // fail
                     continue
                 } else {
                     const char_code = char.charCodeAt(0)
@@ -1181,12 +1228,13 @@ export function parser_write(p, chunk) {
                 break // fail
             /* Table */
             case '|':
-                end_tokens_to_indent(p, p.indent_len)
+                if (ITEM_START === p.token) break // fail
 
+                end_tokens_to_line(p)
                 add_token(p, TABLE)
                 add_token(p, TABLE_ROW)
 
-                p.pending = ""
+                clear_root_pending(p)
                 parser_write(p, char)
 
                 continue
@@ -1207,33 +1255,16 @@ export function parser_write(p, chunk) {
                 p.renderer.end_token(p.renderer.data)
                 p.last_char = '\n'
             }
-            /* Code Block */
-            else if (p.indent_len >= 4) {
-                /*
-                Case where there are additional spaces
-                after the indent that makes the code block
-                _________________________
-                       code
-                ^^^^----indent
-                    ^^^-part of code
-                _________________________
-                 \t   code
-                ^^-----indent
-                   ^^^-part of code
-                */
-                let code_start = 0
-                for (; code_start < 4; code_start += 1) {
-                    if (p.indent[code_start] === '\t') {
-                        code_start = code_start+1
-                        break
-                    }
-                }
-                to_write = p.indent.slice(code_start) + pending_with_char
-                add_token(p, CODE_BLOCK)
+            /* The text of a list item, which may start with its [ ] box */
+            else if (p.token === ITEM_START) {
+                p.token = '[' === p.pending[0] ? MAYBE_TASK : LIST_ITEM
             }
-            /* Paragraph */
             else {
-                add_token(p, PARAGRAPH)
+                const after_blank = BLANK_LINE === p.token
+                end_tokens_to_line(p)
+                /* right after a block of its item, text is the item's */
+                if (after_blank || LIST_ITEM !== p.tokens[p.len]) add_token(p, PARAGRAPH)
+                else p.token = LIST_ITEM
             }
 
             clear_root_pending(p)
@@ -1276,6 +1307,7 @@ export function parser_write(p, chunk) {
                     } else {
                         end_token(p)
                         p.table_state = 0
+                        p.token = LINE_START
                     }
                     parser_write(p, line)
                     continue
@@ -1306,6 +1338,7 @@ export function parser_write(p, chunk) {
                     p.pending = ""
                     end_token(p)
                     p.table_state = 0
+                    p.token = LINE_START
                     parser_write(p, line)
                     continue
                 }
@@ -1322,6 +1355,7 @@ export function parser_write(p, chunk) {
                     if (-1 !== quote) end_tokens_to_len(p, quote - 1)
                     p.pending = ""
                     p.table_state = 0
+                    p.token = BLANK_LINE
                     p.blockquote_idx = 0
                     parser_write(p, char)
                     continue
@@ -1362,73 +1396,42 @@ export function parser_write(p, chunk) {
             }
             break
         case CODE_BLOCK:
-            switch (pending_with_char) {
-            case "\n    ":
-            case "\n   \t":
-            case "\n  \t":
-            case "\n \t":
-            case "\n\t":
-                p.text += "\n"
-                p.pending = ""
-                continue
-            case "\n":
-            case "\n ":
-            case "\n  ":
-            case "\n   ":
-                p.pending = pending_with_char
-                continue
-            default:
-                if (p.pending.length !== 0) {
-                    add_text(p)
-                    end_token(p)
-                    p.pending = char
-                } else {
-                    p.text += char
-                }
-                continue
-            }
         case CODE_FENCE:
-            switch (char) {
-            case '`':
+            if (p.fence_end >= 0) {
                 /*  ```\n<code>\n``??
-                |                 ^
+                                ^
+                    the line is held, the newline before it too, while it may be the closer
                 */
-                p.pending = pending_with_char
-                continue
-            case '\n':
-                /*  ```\n<code>\n```\n
-                |                    ^
-                */
-                // Only a line-start fence can close the block. Before the
-                // first content character, fence_end is still zero.
-                if ((p.pending[0] === '\n' || p.fence_end === 0) &&
-                    pending_with_char.length === p.fence_start + p.fence_end + 1
-                ) {
-                    add_text(p)
-                    end_token(p)
-                    p.pending = ""
-                    p.fence_start = 0
-                    p.fence_end = 0
-                    p.token = NEWLINE
-                    continue
-                }
-                p.token = NEWLINE
-                break
-            case ' ':
-                /*  ```\n<code>\n ??
-                |                ^  (space after newline is allowed)
-                */
-                if (p.pending[0] === '\n') {
-                    p.pending = pending_with_char
+                if ('`' === char && p.fence_end < p.fence_start) {
                     p.fence_end += 1
+                    p.pending    = pending_with_char
                     continue
                 }
-                break
+                if (p.fence_end === p.fence_start) {
+                    if (' ' === char || '\t' === char) {
+                        p.pending = pending_with_char
+                        continue
+                    }
+                    if ('\n' === char) {
+                        add_text(p)
+                        end_token(p)
+                        p.pending     = ""
+                        p.fence_start = 0
+                        p.token       = LINE_START
+                        continue
+                    }
+                }
+                p.fence_end = -1
             }
-            // any other char
-            p.text   += p.pending
-            p.pending = char
-            p.fence_end = 1
+            p.text += p.pending
+            p.pending = ""
+            if ('\n' === char) {
+                p.pending = char
+                p.token   = NEWLINE
+                p.blockquote_idx = 0
+            } else {
+                p.text += char
+            }
             continue
         case CODE_INLINE: {
             /*
@@ -1979,32 +1982,24 @@ export function parser_write(p, chunk) {
                 parser_write(p, char)
                 continue
             }
-            /* # *a — the line ends the heading, whatever is open in it */
+            if (p.token === EQUATION_BLOCK ||
+                p.token === EQUATION_INLINE)
+                break
+
+            /* # *a — the line ends a heading, whatever is open in it */
             let block = p.len
             while (is_inline(p.tokens[block])) block -= 1
-            switch (p.tokens[block]) {
-            case EQUATION_BLOCK:
-            case EQUATION_INLINE:
-                break
-            case HEADING_1:
-            case HEADING_2:
-            case HEADING_3:
-            case HEADING_4:
-            case HEADING_5:
-            case HEADING_6:
-                add_text(p)
-                end_tokens_to_len(p, p.blockquote_idx)
-                p.blockquote_idx = 0
-                p.pending = char
-                continue
-            default:
-                add_text(p)
-                p.pending = char
+            add_text(p)
+            if (0 !== heading_to_level(/** @type {Token} */(p.tokens[block]))) {
+                end_tokens_to_len(p, block-1)
+                p.token = LINE_START
+            } else {
                 p.token = LINE_BREAK
-                p.blockquote_idx = 0
-                continue
             }
-            break
+            p.pending = ""
+            p.blockquote_idx = 0
+            parser_write(p, char)
+            continue
         /* <br> */
         case '<':
             if (p.token !== EQUATION_BLOCK &&
@@ -2022,10 +2017,8 @@ export function parser_write(p, chunk) {
             if (is_inside(p, IMAGE)) break
 
             if ('`' === char) {
-                p.fence_start += 1
                 p.pending = pending_with_char
             } else {
-                p.fence_start += 1 // started at 0, and first wasn't counted
                 add_text(p)
                 add_token(p, CODE_INLINE)
                 const trimmed = ' ' === char || '\n' === char // trim leading space

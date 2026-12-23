@@ -1349,11 +1349,7 @@ for (const [c, token] of /** @type {const} */([
             children: [{
                 type    : smd.Token.List_Item,
                 children: ["a"]
-            }]
-        }, {
-            type    : token,
-            attrs   : attrs,
-            children: [{
+            }, {
                 type    : smd.Token.List_Item,
                 children: ["b"]
             }]
@@ -3340,4 +3336,100 @@ for (const [first, repeat] of [
 ]) {
     test_time("Address: 20 000 characters of " + JSON.stringify(first) + " then " + JSON.stringify(repeat),
         first + repeat.repeat(20_000 / repeat.length), 100)
+}
+
+/*
+ What a list item and a quote hold: the indentation of a line says which one it is in
+*/
+
+/** @param {...*} children */
+const li = (...children) => node(smd.Token.List_Item, ...children)
+/** @param {...*} items */
+const ul = (...items) => node(smd.Token.List_Unordered, ...items)
+/** @param {...*} items */
+const ol = (...items) => node(smd.Token.List_Ordered, ...items)
+/** @param {...*} children */
+const quote = (...children) => node(smd.Token.Blockquote, ...children)
+/** @param {...*} children */
+const para = (...children) => node(Paragraph, ...children)
+/** @param {string} text */
+const fence = (text) => node(smd.Token.Code_Fence, text)
+/** @param {string} text */
+const block = (text) => node(smd.Token.Code_Block, text)
+const rule = node(smd.Token.Rule)
+
+/** @type {[string, string, *[]][]} */
+const CONTAINER_CASES = [
+    /* a paragraph and its list */
+    ["a paragraph after a nested list", "- a\n  - b\n\nText", [ul(li("a", ul(li("b")))), para("Text")]],
+    ["a paragraph in an item", "1. **a**\n\n   Text.\n\n2. b", [ol(li(node(Strong_Ast, "a"), para("Text.")), li("b"))]],
+    ["two paragraphs in an item", "- a\n\n  b\n  c\n\n  d\n- e", [ul(li("a", para("b", BR, "c"), para("d")), li("e"))]],
+    ["each paragraph in its own item", "- a\n  - b\n\n    in b\n\n  in a\n\nout",
+        [ul(li("a", ul(li("b", para("in b"))), para("in a"))), para("out")]],
+    ["three levels", "1. a\n   1. b\n      1. c\n\n         in c\n\n      in b\n\n   in a",
+        [ol(li("a", ol(li("b", ol(li("c", para("in c"))), para("in b"))), para("in a")))]],
+    ["a paragraph not indented enough is out", "1. a\n\n  Text", [ol(li("a")), para("Text")]],
+    ["items apart", "- a\n\n- b\n\n\n- c", [ul(li("a"), li("b"), li("c"))]],
+    ["two blank lines in an item", "- a\n\n\n  b", [ul(li("a", para("b")))]],
+    ["more spaces after the marker", "-   a\n\n    b\n\n  c", [ul(li("a", para("b"))), para("c")]],
+    /* blocks in an item */
+    ["a table", "1. a\n\n   | x |\n   |---|\n   | y |\n\n2. b", [ol(li("a", table([[" x "]], [[" y "]])), li("b"))]],
+    ["a table, then an item right after it", "1. a\n   | x |\n   |---|\n2. b", [ol(li("a", table([[" x "]])), li("b"))]],
+    ["a code fence", "- a\n\n  ```\n  b\n    c\n\n  d\n  ```\n\n- e", [ul(li("a", fence("b\n  c\n\nd")), li("e"))]],
+    ["a fence indented more than its item", "1. a\n    ```\n    b\n     c\n    ```\n2. d", [ol(li("a", fence("b\n c")), li("d"))]],
+    ["a fence's line that is out of the item ends both", "- a\n  ```\n  b\nc", [ul(li("a", fence("b"))), para("c")]],
+    ["a quote", "1. a\n\n   > b\n   > c\n\n2. d", [ol(li("a", quote(para("b", BR, "c"))), li("d"))]],
+    ["a heading", "1. a\n\n   ## b\n\n   c\n2. d", [ol(li("a", node(smd.Token.Heading_2, "b"), para("c")), li("d"))]],
+    ["a heading, then text right after it", "- a\n  ## b\n  c", [ul(li("a", node(smd.Token.Heading_2, "b"), "c"))]],
+    ["a rule", "1. a\n\n   ---\n\n2. b", [ol(li("a", rule), li("b"))]],
+    ["an indented code block", "- a\n\n      b\n        c\n\n  d", [ul(li("a", block("b\n  c"), para("d")))]],
+    ["a code block goes on over a blank line", "    a\n\n    b\n\nc", [block("a\n\nb"), para("c")]],
+    /* a block that starts with its item */
+    ["a quote on the marker's line", "- > a\n- b", [ul(li(quote(para("a"))), li("b"))]],
+    ["a heading on the marker's line", "- ## a\n- b", [ul(li(node(smd.Token.Heading_2, "a")), li("b"))]],
+    ["a fence on the marker's line", "- ```js\n  a\n  ```\n- b",
+        [ul(li({...fence("a"), attrs: {[smd.Attr.Lang]: "js"}}), li("b"))]],
+    ["a list on the marker's line", "- - a\n  - b\n- c", [ul(li(ul(li("a"), li("b"))), li("c"))]],
+    ["a pipe on the marker's line is text", "- | a |", [ul(li("| a |"))]],
+    ["a hash and a word on the marker's line", "- #tag", [ul(li("#tag"))]],
+    ["code on the marker's line", "- `a` b", [ul(li(code("a"), " b"))]],
+    ["an empty item", "- \n- a", [ul(li(), li("a"))]],
+    /* quotes */
+    ["a paragraph after a list in a quote", "> - a\n>\n> text", [quote(ul(li("a")), para("text"))]],
+    ["two lists in a quote", "> - a\n> - b\n>\n> 1. c\n\nd", [quote(ul(li("a"), li("b")), ol(li("c"))), para("d")]],
+    ["a paragraph in an item in a quote", "> - a\n>\n>   b\n>\n> c", [quote(ul(li("a", para("b"))), para("c"))]],
+    ["a code fence in a quote", "> ```\n> a\n>   b\n>\n> c\n> ```\n> d", [quote(fence("a\n  b\n\nc"), para("d"))]],
+    ["a fence without spaces after the >", ">```\n>a\n>```", [quote(fence("a"))]],
+    ["a fence never closed ends with its quote", "> ```\n> a\n\nb", [quote(fence("a")), para("b")]],
+    ["a fence in an item in a quote", "> - a\n>   ```\n>   b\n>   ```\n> - c", [quote(ul(li("a", fence("b")), li("c")))]],
+    ["a heading after a quote", "> a\n# b", [quote(para("a")), node(smd.Token.Heading_1, "b")]],
+    ["a code block in a quote", ">     a\n>     b", [quote(block("a\nb"))]],
+    ["a quote in an item, twice", "- > a\n  > b\n\n  > c", [ul(li(quote(para("a", BR, "b")), quote(para("c"))))]],
+    ["a quote after an item that has one", "- a\n  > b\n\n> c", [ul(li("a", quote(para("b")))), quote(para("c"))]],
+    /* what a fence holds */
+    ["tabs in a fence", "```\n\ta\n\t\tb\n```", [fence("\ta\n\t\tb")]],
+    ["tabs in a fence in an item", "- a\n\n\t```\n\tb\n\t```", [ul(li("a", fence("b")))]],
+    ["a fence that opens the reply's end", "a\n```js\nb\n", [para("a"), {...fence("b"), attrs: {[smd.Attr.Lang]: "js"}}]],
+    ["code between three backticks on a paragraph's second line", "a\n```b``` c", [para("a", BR, code("b"), " c")]],
+    ["code between three backticks in an item", "- ```b``` c", [ul(li(code("b"), " c"))]],
+    ["blank lines in a fence", "```\n\na\n\n\nb\n\n```", [fence("\na\n\n\nb\n")]],
+]
+for (const [title, md, expected] of CONTAINER_CASES) {
+    test_single_write("Container: " + title, md, expected)
+    test_chunked_write("Container: " + title, md, expected)
+}
+
+for (const [first, repeat] of [
+    ["", ">"], ["", "> "], ["", "- "], ["", "1. "], ["", "- a\n"], ["", "- a\n\n"], ["- a\n", "\n"], ["```\n", "\n"], ["```\n", "``\n"],
+    ["```\n", " "], ["    a\n", "\n"], ["", " "], ["- a\n", "  - b\n"], ["> ```\n", "> a\n"],
+]) {
+    test_time("Container: 20 000 characters of " + JSON.stringify(first) + " then " + JSON.stringify(repeat),
+        first + repeat.repeat(20_000 / repeat.length), 100)
+}
+{
+    /* each line one level deeper */
+    let deep = ""
+    for (let i = 0; deep.length < 20_000; i += 1) deep += "  ".repeat(i) + "- a\n"
+    test_time("Container: lists nested in 20 000 characters", deep, 100)
+    test_time("Container: 20 000 characters of markers on one line", "- ".repeat(10_000) + "a", 100)
 }
