@@ -4,6 +4,18 @@
 [thetarnav/streaming-markdown](https://github.com/thetarnav/streaming-markdown) (`streaming-markdown` on npm),
 by Damian Tarnawski. Versions up to 0.2.15 are the original's.
 
+## 0.4.3
+
+A long paragraph of marks never closed no longer freezes the page: 20 KB of them, inside an element with
+`dir="auto"`, held Chromium for 6 to 40 seconds when the paragraph ended. It now takes a few hundredths of a second.
+
+- When marks never closed hold more than 16 nodes, the default renderer gives its parent a `dir` while they move,
+  put back as it was: without one, the browser looks for the text's direction again for each node.
+- When it holds 256 nodes or more and is itself in an open mark, it goes back to text with the next thing written, not
+  right away. If that mark is never closed either, the nodes move once, not once for each mark they are in.
+- Marks and code never closed go back to text when the input ends with a line break, spaces after it or not:
+  `**a\n  ` stayed bold, and the backtick of a last line stayed code.
+
 ## 0.4.2
 
 A reply that pauses shows its last letter: `Hello` was drawn `Hell` until the next character came.
