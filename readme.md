@@ -164,11 +164,13 @@ smd.parser_end(parser)
 
 **A custom renderer must handle `Unclosed`.** It is called just before the token's `end_token`, when what holds
 the token ended and its closer never came: the token was text. Put the opener and the token's children in its
-place, which is what the default renderer does:
+place, as here:
 
 ```js
 if (type === smd.Attr.Unclosed) element.replaceWith(value, ...element.childNodes)
 ```
+
+The default renderer gets there with fewer moves, so that thousands of nodes in marks never closed do not freeze a page.
 
 The value is `*`, `_`, `**`, `__`, `~~`, `[`, `![`, or a code span's backticks and the space dropped after them. A
 `]` that no `(url)` follows is in the text of its `Link`. A `Link` can hold one that ends `Unclosed`, and one that ends

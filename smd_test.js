@@ -3614,6 +3614,136 @@ t.test("The default renderer never counts a row's cells, nor walks a block, agai
 })
 
 /*
+ Under dir="auto" a browser looks for the text's direction again for each node put in, up to the
+ first parent with a dir of its own: marks never closed froze a page for 40 seconds at 20 KB.
+ And a page can watch what moves: each node moves once, however many marks hold it.
+*/
+for (const [title, md, own] of /** @type {[string, string, string | null][]} */([
+    ["one mark",          "*a " + "`a` ".repeat(200),                       null],
+    ["nested marks",      "*a **b ".repeat(14) + "`a` ".repeat(200),        null],
+    ["a paragraph's dir", "*a **b ".repeat(14) + "`a` ".repeat(200),        "auto"],
+])) {
+    t.test("Unclosed marks under dir=auto: " + title, () => {
+        /** @type {*} */ const global = globalThis
+        let looked = 0, moved = 0
+        class Counted extends Fake_Element {
+            /** @param {...*} nodes */
+            replaceWith(...nodes) {
+                /** @type {Fake_Element | null} */ let el = this.parentElement
+                while (el && null === el.getAttribute("dir")) el = el.parentElement
+                if ("auto" === el?.getAttribute("dir")) looked += nodes.length
+                moved += nodes.length
+                super.replaceWith(...nodes)
+            }
+        }
+        const root = new Counted("div")
+        root.setAttribute("dir", "auto")
+        global.document = {
+            /** @param {string} tag */
+            createElement : (tag)  => {
+                const el = new Counted(tag)
+                if ("p" === tag && own) el.setAttribute("dir", own)
+                return el
+            },
+            /** @param {string} text */
+            createTextNode: (text) => new Fake_Text(text),
+        }
+        const parser = smd.parser(smd.default_renderer(/** @type {*} */(root)))
+        smd.parser_write(parser, md)
+        smd.parser_end(parser)
+        delete global.document
+        const open = own ? "<p dir=\"" + own + "\">" : "<p>"
+        assert.equal(root.outerHTML, "<div dir=\"auto\">" + open +
+            md.replaceAll("`a`", "<code>a</code>") + "</p></div>")
+        assert.ok(looked < 10, "looked " + looked + " times")
+        assert.ok(moved < 500, moved + " nodes moved")
+    })
+}
+
+test_default_renderer("Unclosed marks before spaces that end the text", "**[1] *a\n  ", "<p>**[1] *a</p>")
+
+/**
+ Render whole into a fake DOM, with a renderer the caller may change
+ @param {string} md
+ @param {(renderer: smd.Default_Renderer) => void} change
+ @param {typeof Fake_Element} Element
+ @returns {string} */
+function drawn(md, change, Element = Fake_Element) {
+    /** @type {*} */ const global = globalThis
+    const root = new Element("div")
+    global.document = {
+        /** @param {string} tag */  createElement : (tag)  => new Element(tag),
+        /** @param {string} text */ createTextNode: (text) => new Fake_Text(text),
+    }
+    const renderer = smd.default_renderer(/** @type {*} */(root))
+    change(renderer)
+    const parser = smd.parser(renderer)
+    try {
+        for (const char of md) smd.parser_write(parser, char)
+        smd.parser_end(parser)
+    } finally {
+        delete global.document
+    }
+    return root.innerHTML
+}
+
+t.test("A mark never closed in a node taken off the page changes nothing else", () => {
+    const html = drawn("see ![a " + "`a` ".repeat(200) + "[b\n\nThe rest", renderer => {
+        const {add_token} = renderer
+        renderer.add_token = (data, type) => {
+            add_token(data, type)
+            const node = /** @type {*} */(data.nodes[data.index])
+            if ("IMG" === node.tagName) node.replaceWith()
+        }
+    })
+    assert.equal(html, "<p>see </p><p>The rest</p>")
+})
+
+t.test("A renderer's data made without the list of open marks", () => {
+    const html = drawn("*a " + "`a` ".repeat(200) + "b\n\n[c", renderer => {
+        const {nodes, index, align, cell} = renderer.data
+        renderer.data = {nodes, index, align, cell}
+    })
+    assert.equal(html, "<p>*a " + "<code>a</code> ".repeat(200) + "b</p><p>[c</p>")
+})
+
+t.test("A display block that was not maths is text at once, whatever holds it", () => {
+    let left = -1
+    drawn("**Total: $$\n1." + "0".repeat(300) + "\n\nThe rest", renderer => {
+        const {set_attr} = renderer
+        renderer.set_attr = (data, type, value) => {
+            const node = data.nodes[data.index]
+            set_attr(data, type, value)
+            if ("EQUATION-BLOCK" === node.tagName) left = node.childNodes.length
+        }
+    })
+    assert.equal(left, 0)
+})
+
+t.test("A bracket that is no link leaves its paragraph's dir alone: a browser walks all it holds", () => {
+    let set = 0
+    class Counted extends Fake_Element {
+        /** @param {string} name @param {string} value */
+        setAttribute(name, value) { set += 1; super.setAttribute(name, value) }
+    }
+    drawn("hello `a` [1] ".repeat(50), () => {}, Counted)
+    assert.equal(set, 0, "set " + set + " times")
+})
+
+t.test("A bracket that is no link is text at once, in a mark still open", () => {
+    /** @type {*} */ const global = globalThis
+    const root = new Fake_Element("div")
+    global.document = {
+        /** @param {string} tag */  createElement : (tag)  => new Fake_Element(tag),
+        /** @param {string} text */ createTextNode: (text) => new Fake_Text(text),
+    }
+    const parser = smd.parser(smd.default_renderer(/** @type {*} */(root)))
+    smd.parser_write(parser, "**[1]*")
+    delete global.document
+    assert.equal(root.innerHTML, "<p><strong>[1]</strong></p>")
+})
+
+/*
  A reply that pauses shows every letter it has: only what may still open something is held
 */
 for (const [md, shown] of [

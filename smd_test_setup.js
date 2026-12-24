@@ -472,8 +472,8 @@ export class Fake_Element {
         this.childNodes = []
         /** @type {Fake_Element | null} */
         this.parentElement = null
-        /** @type {string} */
-        this.attrs = ""
+        /** @type {Map<string, string>} */
+        this.attrs = new Map()
         this.type = ""
         this.disabled = false
     }
@@ -492,12 +492,23 @@ export class Fake_Element {
         return node
     }
     /** @param {string} name @param {string} value */
-    setAttribute(name, value) {
-        this.attrs += " " + name + "=\"" + value + "\""
+    setAttribute(name, value) { this.attrs.set(name, value) }
+    /** @param {string} name */
+    getAttribute(name) { return this.attrs.get(name) ?? null }
+    /** @param {string} name */
+    removeAttribute(name) { this.attrs.delete(name) }
+    /** @param {string} text */
+    before(text) {
+        const parent = this.parentElement
+        if (null === parent) return
+        const node = new Fake_Text(text)
+        node.parentElement = parent
+        parent.childNodes.splice(parent.childNodes.indexOf(this), 0, node)
     }
     /** @param {...(Fake_Element | Fake_Text | string)} nodes */
     replaceWith(...nodes) {
-        const parent = /** @type {Fake_Element} */(this.parentElement)
+        const parent = this.parentElement
+        if (null === parent) return
         const added = nodes.map(node => typeof node === "string" ? new Fake_Text(node) : node)
         for (const node of added) {
             remove_child(node)
@@ -513,7 +524,8 @@ export class Fake_Element {
     /** @returns {string} */
     get outerHTML() {
         const tag = this.tagName.toLowerCase()
-        const open = "<" + tag + this.attrs + ">"
+        const attrs = [...this.attrs].map(([name, value]) => " " + name + "=\"" + value + "\"")
+        const open = "<" + tag + attrs.join("") + ">"
         return ["br", "hr", "img", "input"].includes(tag) ? open : open + this.innerHTML + "</" + tag + ">"
     }
 }

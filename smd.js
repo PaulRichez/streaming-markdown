@@ -369,8 +369,8 @@ export function parser_end(p) {
         parser_write(p, "\n")
         /* text given back at the end may hold back a formula: [a](u $x */
         if (MAYBE_EQ === p.token || MAYBE_EQ_BLOCK === p.token) return parser_end(p)
-        if (LINE_BREAK === p.token) p.token = p.tokens[p.len]
     }
+    if (LINE_BREAK === p.token) p.token = p.tokens[p.len]
     table_row_end(p)
     while (is_inline(p.token)) end_open_token(p)
 }
@@ -2291,6 +2291,7 @@ export function parser_write(p, chunk) {
  * @property {number       } index
  * @property {string[]     } align - Of the table being written, by column: see {@link ALIGN}
  * @property {number       } cell  - Cells written in its last row
+ * @property {HTMLElement[]=} open - Ended {@link UNCLOSED}, still around what they hold, the innermost first
  *
  * @typedef {Renderer          <Default_Renderer_Data>} Default_Renderer
  * @typedef {Renderer_Add_Token<Default_Renderer_Data>} Default_Renderer_Add_Token
@@ -2317,8 +2318,31 @@ export function default_renderer(root) {
     }
 }
 
+/** The marks that can hold another one */
+const MARK_TAG = /^(EM|STRONG|S|A|IMG)$/
+
+/**
+ * Put what marks never closed hold in their place, the outermost first: a node in many of them
+ * moves once.
+ * @param   {Default_Renderer_Data} data
+ * @returns {void} */
+function default_unwrap(data) {
+    for (let node; node = data.open?.pop();) {
+        /* Under dir="auto" a browser looks for the text's direction again for each node put in,
+           unless their parent has a dir of its own: it has one meanwhile. Not for a few nodes:
+           a browser walks all the parent holds when its dir changes. */
+        const parent = (data.open?.length || node.childNodes.length > 16) && node.parentElement
+        const dir = parent && parent.getAttribute("dir")
+        if (parent) parent.setAttribute("dir", "ltr")
+        node.replaceWith(...node.childNodes)
+        if (parent) null === dir ? parent.removeAttribute("dir") : parent.setAttribute("dir", /** @type {string} */(dir))
+    }
+}
+
 /** @type {Default_Renderer_Add_Token} */
 export function default_add_token(data, type) {
+
+    default_unwrap(data)
 
     /**@type {Element}*/ let parent = data.nodes[data.index]
 
@@ -2390,11 +2414,15 @@ export function default_add_token(data, type) {
 
 /** @type {Default_Renderer_End_Token} */
 export function default_end_token(data) {
+    const node = data.nodes[data.index]
     data.index -= 1
+    /* What holds the mark may be one never closed too: it ends next, or something is added to it */
+    if (node !== data.open?.at(-1) || !MARK_TAG.test(data.nodes[data.index].tagName)) default_unwrap(data)
 }
 
 /** @type {Default_Renderer_Add_Text} */
 export function default_add_text(data, text) {
+    default_unwrap(data)
     data.nodes[data.index].appendChild(document.createTextNode(text))
 }
 
@@ -2412,7 +2440,11 @@ export function default_set_attr(data, type, value) {
             value = prev.data + value
             prev.remove()
         }
-        node.replaceWith(value, ...node.childNodes)
+        node.before(value)
+        const open = data.open ??= []
+        open.push(node)
+        /* Text at once, but for a mark that holds many nodes: the one it is in may end next */
+        if (!MARK_TAG.test(node.tagName) || open.length < 2 && node.childNodes.length < 256) default_unwrap(data)
         return
     }
     if (ALIGN === type) {
